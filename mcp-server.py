@@ -814,12 +814,13 @@ def delete_lsp(
 def get_shortest_path(
     graph_time: GraphTime,
     src_node: Annotated[Union[str, List[str]], Field(description="Source Router ID, e.g. \"10.10.10.1\"; a list of sources answers the union of all source-target paths (underlay)")],
-    dst_node: Annotated[Union[str, List[str]], Field(description="One destination Router ID, or several, e.g. [\"20.20.20.1\", \"30.30.30.1\"]")],
+    dst_node: Annotated[Optional[Union[str, List[str]]], Field(description="One destination Router ID, or several, e.g. [\"20.20.20.1\", \"30.30.30.1\"]. Optional only with sid_list, where it is the router the list should end at")] = None,
     with_lsps: Annotated[bool, Field(description="If true, account for autoroute-enabled MPLS-TE tunnels as forwarding shortcuts: the path traffic actually takes given the tunnels currently in the graph. Off by default (a signaled LSP does not redirect traffic without autoroute on the tunnel); keep it off unless the question is about MPLS TE autoroute. One dst_node only; the API rejects it with several. Not with at")] = False,
     failed_edges: Annotated[Optional[List[str]], Field(description="edge_key values from get_edges; the path with these links down (both directions)")] = None,
     failed_nodes: Annotated[Optional[List[str]], Field(description="The path with these routers removed")] = None,
     changed_edge_costs: Annotated[Optional[dict], Field(description="edge_key -> new cost of that direction; keyed by edge_key, unlike resolve_route (igraph id)")] = None,
     at: Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it. Not with a network")] = None,
+    sid_list: Annotated[Optional[Union[str, List[str]]], Field(description="SRv6 SID list to walk from src_node, as one string or a list; SIDs and NEXT-CSID addresses separated by spaces, commas or new lines, 1 to 64 entries. Takes one src_node; no with_lsps or failures")] = None,
 ) -> dict:
     """
     Calculate the shortest path from one node to one or several destinations.
@@ -839,6 +840,9 @@ def get_shortest_path(
       - failed_edges, failed_nodes or changed_edge_costs set: backup path,
         one src and one dst, not with with_lsps
       - src_node as a list: underlay; not with with_lsps or failures
+      - sid_list set: walks the SRv6 SID list from src_node (dst_node optional)
+        instead of computing a path; use it to check an SR policy or a SID list
+        from the path answer, e.g. whether it reaches dst_node
 
     Output fields:
         One dst_node: dict with spt_path_nodes_name_as_ll_in_ll (list of node-name
@@ -850,15 +854,35 @@ def get_shortest_path(
           spt_path_nodes_name_as_ll_in_ll, each with mt_id and the SRv6 SID lists minimal and strict
           (SIDs with sid, behavior, kind node/link); a list is null when a SID it needs is not advertised.
           Absent without SRv6, for several dst_node, with with_lsps, and when failures are set.
+          Each entry also has compressed {minimal, strict}: the same lists with NEXT-CSID SIDs of
+          one block packed into 128-bit addresses, as items {sid, sids}.
+        sid_list set: dict with result {segments, cost, failure}, nodes, edges. A segment has sid,
+          behavior, kind, nodes, entry (list position), address, paths and cost. A list that stops
+          early is an answer: failure is {entry, address, reason, at, owner}, null when the whole
+          list was walked. reason is one of not_an_address (entry is no IPv6 address), unknown_sid
+          (no advertised SID matches), unreachable (the router owning the next SID cannot be
+          reached), ends_before_to (the list ends elsewhere than dst_node).
 
     Equivalent to GET /graph/{graph_time}/path/{src_node}/{dst_node}, or with the rules above
-    GET /graph/{graph_time}/path/network, POST /graph/{graph_time}/analyse/spt-edge-failure
+    POST /graph/{graph_time}/srv6-path, GET /graph/{graph_time}/path/network, POST /graph/{graph_time}/analyse/spt-edge-failure
     or POST /graph/{graph_time}/analyse/underlay.
     """
     changed_costs = _get_changed_costs(changed_edge_costs)
     failures = {name: value for name, value in
                 {"failed_edges": failed_edges, "failed_nodes": failed_nodes, "changed_costs": changed_costs}.items()
                 if value}
+    if sid_list:
+        if not isinstance(src_node, str) or with_lsps or failures or (isinstance(dst_node, list) and len(dst_node) != 1):
+            raise ValueError("sid_list takes one src_node and at most one dst_node, not with_lsps or failures")
+        body = {"head": src_node, "sid_list": sid_list if isinstance(sid_list, str) else " ".join(sid_list)}
+        if dst_node:
+            body["to"] = dst_node[0] if isinstance(dst_node, list) else dst_node
+        resp = requests.post(f"{API_BASE}/graph/{graph_time}/srv6-path", json=body,
+                             params={"at": at} if at else {}, headers=get_auth_headers())
+        raise_for_status_with_context(resp, graph_time)
+        return resp.json()
+    if not dst_node:
+        raise ValueError("dst_node is required without sid_list")
     several_sources = isinstance(src_node, list)
     several_targets = isinstance(dst_node, list) and len(dst_node) > 1
     is_network = isinstance(src_node, str) and isinstance(dst_node, str) and "/" in src_node + dst_node

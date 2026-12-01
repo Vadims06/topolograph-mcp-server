@@ -16,6 +16,12 @@ import pytest
      {"json": {"from": ["R1", "R2"], "to": ["R3", "R4"]}, "params": {}}),
     ("get_shortest_path", ("g1", ["R1", "R2"], "R3"), "post", "/graph/g1/analyse/underlay",
      {"json": {"from": ["R1", "R2"], "to": ["R3"]}, "params": {}}),
+    ("get_shortest_path", ("g1", "R1", "R6", False, None, None, None, "2026-11-01T10:00:00Z",
+                           ["fc00:0:3:4::", "fc00:0:6::"]), "post", "/graph/g1/srv6-path",
+     {"json": {"head": "R1", "sid_list": "fc00:0:3:4:: fc00:0:6::", "to": "R6"},
+      "params": {"at": "2026-11-01T10:00:00Z"}}),
+    ("get_shortest_path", ("g1", "R1", None, False, None, None, None, None, "fc00:0:6::"), "post",
+     "/graph/g1/srv6-path", {"json": {"head": "R1", "sid_list": "fc00:0:6::"}, "params": {}}),
     ("get_path_tree", ("g1", "R1", "in"), "get", "/graph/g1/path/R1", {"params": {"direction": "in"}}),
 ])
 def test_an_analysis_tool_calls_its_public_path(server, stub_response, monkeypatch, tool, args, method, url, expected):
@@ -86,6 +92,11 @@ def test_get_what_if_refuses_an_empty_change(server, monkeypatch):
     {"src_node": "R1", "dst_node": "R4", "with_lsps": True, "at": "2026-11-01T10:00:00Z"},
     {"src_node": "R1", "dst_node": [], "failed_nodes": ["R2"]},
     {"src_node": "R1", "dst_node": ["192.168.1.0/24"]},
+    {"src_node": "R1"},
+    {"src_node": ["R1", "R2"], "sid_list": "fc00:0:6::"},
+    {"src_node": "R1", "dst_node": ["R4", "R5"], "sid_list": "fc00:0:6::"},
+    {"src_node": "R1", "dst_node": "R4", "sid_list": "fc00:0:6::", "with_lsps": True},
+    {"src_node": "R1", "dst_node": "R4", "sid_list": "fc00:0:6::", "failed_nodes": ["R2"]},
 ])
 def test_a_shortest_path_mix_of_modes_is_refused(server, monkeypatch, kwargs):
     monkeypatch.setattr(server, "get_auth_headers", lambda: {})
