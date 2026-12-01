@@ -590,6 +590,8 @@ def get_nodes(
             items: list of nodes with node_id (canonical graph name), display_name (human-readable
                    text), hostname, systemid, networks_count, areas, is_isis,
                    node_attributes (role flags: {"abr":1,"asbr":0,"maxmetric":0} for OSPF, {"overload":1,"attached":0} for IS-IS)
+                   srv6_locators (IS-IS SRv6 only, absent when none: per level number, locators with prefix, mt_id, algorithm, metric and
+                   end_sids, each with sid and behavior, the RFC 8986 code point, e.g. 1 End, 5 End.X, 18 End.DT6, 19 End.DT4, 20 End.DT46)
             pagination: page, per_page, total, total_pages
 
     Equivalent to GET /graph/{graph_time}/nodes.
@@ -657,6 +659,8 @@ def get_edges(
     Output fields:
         dict with keys:
             items: list of edges with src, dst, weight, and optional TE/IS-IS/user-defined attrs
+                   srv6_end_x (IS-IS SRv6 only, absent when the link has none): End.X SIDs of the link, each with sid, behavior,
+                   neighbor (system ID, LAN links only), mt_id and level
             pagination: page, per_page, total, total_pages
 
     Equivalent to GET /graph/{graph_time}/edges.
@@ -842,6 +846,10 @@ def get_shortest_path(
         Several dst_node: dict with targets (keyed by each destination: cost,
           spt_path_nodes_name_as_ll_in_ll, unbackup_paths_nodes_name_as_ll_in_ll,
           or error when unresolved), plus the edges every target's path crosses.
+        One dst_node on a graph with SRv6: also sid_lists, one entry per path in the order of
+          spt_path_nodes_name_as_ll_in_ll, each with mt_id and the SRv6 SID lists minimal and strict
+          (SIDs with sid, behavior, kind node/link); a list is null when a SID it needs is not advertised.
+          Absent without SRv6, for several dst_node, with with_lsps, and when failures are set.
 
     Equivalent to GET /graph/{graph_time}/path/{src_node}/{dst_node}, or with the rules above
     GET /graph/{graph_time}/path/network, POST /graph/{graph_time}/analyse/spt-edge-failure
