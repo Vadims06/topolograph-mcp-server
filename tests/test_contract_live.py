@@ -45,12 +45,6 @@ _EVENT_TOOLS = {
     "get_adjacency_events": ("/events/{gt}/adjacency", schemas.AdjacencyEventsResponse),
     "get_network_events": ("/events/{gt}/networks", schemas.NetworkEventsResponse),
 }
-_EVENT_ARRAY_KEYS = {
-    "get_adjacency_events": ("all_host_up_down_events", "adjacency_cost_change_events"),
-    "get_network_events": ("network_up_down_events", "network_cost_change_events"),
-}
-# (tool, array key) — each array is a distinct item model in schemas.py.
-_EVENT_ARRAYS = [(tool, key) for tool, keys in _EVENT_ARRAY_KEYS.items() for key in keys]
 
 
 @pytest.fixture(scope="session")
@@ -94,24 +88,20 @@ def test_event_response_matches_mcp_schema(monitored_graphs, protocol, tool):
     endpoint_tpl, model = _EVENT_TOOLS[tool]
     payload = _fetch(endpoint_tpl, _graph_for(monitored_graphs, protocol))
     # Raises ValidationError if schemas.py drifts from what Topolograph returns
-    # (e.g. level_number made required again -> OSPF payload fails here).
+    # (e.g. isis_level made non-null again -> OSPF payload fails here).
     TypeAdapter(model).validate_python(payload)
 
 
 @pytest.mark.parametrize("protocol", ["ospf", "isis"])
-@pytest.mark.parametrize("tool,array_key", _EVENT_ARRAYS)
-def test_event_array_has_a_sample(monitored_graphs, protocol, tool, array_key):
-    """`TypeAdapter` never checks the element fields of an empty []. Each array
-    is its own item model in schemas.py, so *every* array must carry a sample
-    for `test_event_response_matches_mcp_schema` to exercise that model — an
-    aggregate count would let one populated array mask an empty sibling."""
+@pytest.mark.parametrize("tool", sorted(_EVENT_TOOLS))
+def test_event_page_has_a_sample(monitored_graphs, protocol, tool):
+    """`TypeAdapter` never checks the element fields of an empty []; a page with no item validates no item model."""
     endpoint_tpl, _ = _EVENT_TOOLS[tool]
     payload = _fetch(endpoint_tpl, _graph_for(monitored_graphs, protocol))
-    if not payload.get(array_key):
-        msg = (f"{array_key} is empty for the monitored {protocol.upper()} graph "
-               f"— its item model is never validated")
+    if not payload.get("items"):
+        msg = f"the {tool} page is empty for the monitored {protocol.upper()} graph — its item model is never validated"
         if REQUIRE_EVENTS:
-            pytest.fail(msg + "; seed a change that produces this event type")
+            pytest.fail(msg + "; seed a change that produces events")
         pytest.skip(msg + " and MCP_CONTRACT_REQUIRE_EVENTS=0")
 
 

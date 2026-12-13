@@ -96,7 +96,7 @@ class RefusalResponse(ErrorResponse):
         raise RuntimeError("403 Client Error: FORBIDDEN")
 
 
-@pytest.mark.parametrize("tool", ["get_network_events", "get_adjacency_events", "get_events_timeline"])
+@pytest.mark.parametrize("tool", ["get_network_events", "get_adjacency_events", "get_events_summary"])
 def test_an_events_refusal_reaches_the_agent_with_the_server_text(server, monkeypatch, tool):
     def fake_get(url, **_kwargs):
         return RefusalResponse({"error": REFUSAL + "."}) if "/events" in url else GraphResponse()
@@ -109,18 +109,13 @@ def test_an_events_refusal_reaches_the_agent_with_the_server_text(server, monkey
     assert str(raised.value) == f"{REFUSAL} in graph_time g1"
 
 
-def test_adjacency_events_pass_through_srv6_events(server, monkeypatch):
-    srv6_events = [
+def test_adjacency_events_pass_through_one_page_of_events(server, monkeypatch):
+    items = [
         {"event_name": "srv6_locator", "event_object": "2001:db8:1::/48", "algorithm": 0},
         {"event_name": "srv6_end_x", "event_object": "R2", "sid": "2001:db8:1::1"},
     ]
-    payload = {
-        "all_host_up_down_events": [],
-        "single_host_up_events": [],
-        "single_host_down_events": [],
-        "adjacency_cost_change_events": [],
-        "srv6_events": srv6_events,
-    }
+    payload = {"items": items, "pagination": {"page": 2, "per_page": 2, "total": 4, "total_pages": 2}}
+    requested = {}
 
     class AdjacencyResponse:
         ok = True
@@ -130,7 +125,7 @@ def test_adjacency_events_pass_through_srv6_events(server, monkeypatch):
             return payload
 
     monkeypatch.setattr(server, "require_watcher_graph", lambda _graph_time: None)
-    monkeypatch.setattr(server.requests, "get", lambda *_args, **_kwargs: AdjacencyResponse())
+    monkeypatch.setattr(server.requests, "get", lambda _url, **kwargs: requested.update(kwargs["params"]) or AdjacencyResponse())
 
-    assert "srv6_events" in server.AdjacencyEventsResponse.__annotations__
-    assert server.get_adjacency_events.fn(graph_time="g1")["srv6_events"] == srv6_events
+    assert server.get_adjacency_events.fn(graph_time="g1", page=2, per_page=2) == payload
+    assert requested == {"page": 2, "per_page": 2}

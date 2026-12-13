@@ -19,9 +19,8 @@ import time
 from schemas import (
     NetworkEventsResponse,
     AdjacencyEventsResponse,
-    EventsTimelineResponse,
+    EventsSummaryResponse,
     CspfPathResponse,
-    NetworkReactionResponse,
     BgpGraph,
     BgpRouteSummary,
     BgpBinding,
@@ -225,6 +224,7 @@ BgpGraphTime = Annotated[str, Field(description="The BGP graph epoch to query (s
 Page = Annotated[int, Field(description="Page number, 1-indexed")]
 PerPage = Annotated[int, Field(description="Items per page")]
 At = Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it")]
+MtId = Annotated[Optional[int], Field(ge=0, le=4095, description="IS-IS topology the path runs in (0 is the default topology, the one unless the user or an error names another). A topology that is not in the graph is refused; a prefix advertised only in another topology is refused with an error naming it")]
 StartTime = Annotated[Optional[str], Field(description="Start time in ISO 8601 format, e.g. 2025-06-30T20:00:00Z")]
 EndTime = Annotated[Optional[str], Field(description="End time in ISO 8601 format; defaults to current time")]
 LastMinutes = Annotated[Optional[int], Field(description="Minutes to look back from now; overrides start_time and end_time")]
@@ -256,7 +256,7 @@ def get_graph_by_time(graph_time: GraphTime):
 )
 def get_all_graphs(
     protocol: Annotated[Optional[str], Field(description="Filter graphs by protocol (ospf, ospfv3, isis, yaml)")] = None,
-    area: Annotated[Optional[str], Field(description="Filter graphs by area number")] = None,
+    area: Annotated[Optional[str], Field(description="Filter graphs by area, in any spelling: \"0\", \"0.0.0.0\", \"49.0001\"")] = None,
     is_monitored: Annotated[Optional[bool], Field(description="true = only watcher-received graphs, false = only manually uploaded")] = None,
     name: Annotated[Optional[str], Field(description="Case-insensitive substring over graph_time or watcher_name, e.g. \"before_maintenance\"")] = None,
     latest_only: Annotated[bool, Field(description="Return only the single newest graph among those matching the filters")] = False,
@@ -268,14 +268,14 @@ def get_all_graphs(
         This tool retrieves available graphs from the Topolograph API with optional
         filtering. This tool is a first step for all analysis.
         Each graph reports two monitoring flags:
-          - is_monitored: the graph was received from a watcher (vs manually uploaded).
-            Only monitored graphs have events; use is_monitored=true when answering
+          - is_from_watcher: the graph was received from a watcher (vs manually uploaded).
+            Only such graphs have events; filter with is_monitored=true when answering
             change/event questions.
           - is_live: the source watcher is currently sending heartbeats.
 
     Output fields:
         dict with keys:
-            items: list of graphs, each with is_monitored and is_live flags
+            items: list of graphs, each with is_from_watcher and is_live flags
             pagination: page, per_page, total, total_pages
 
     Equivalent to GET /graph with query parameters.
@@ -324,7 +324,7 @@ def get_network_by_graph_time(
     ip_address: Annotated[Optional[str], Field(description="IP address to find which network it belongs to")] = None,
     node_id: Annotated[Optional[str], Field(description="Exact node identifier (no hostname or case-insensitive lookup); finds all networks terminated by the node. OSPF: Router ID, e.g. \"10.10.10.1\"; IS-IS: System ID, e.g. \"1921.6800.1001\"")] = None,
     filter_type: Annotated[Optional[Literal['all', 'backuped_only', 'non_backuped_only']], Field(description="Lists the networks of the graph by backup status; not with network_w_digit_mask, ip_address or node_id")] = None,
-    at: Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it. Not with network_w_digit_mask, ip_address or node_id")] = None,
+    at: Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it. ")] = None,
     page: Annotated[int, Field(description="Page number, 1-indexed, of the list read with filter_type or at; check pagination.total")] = 1,
     per_page: Annotated[int, Field(description="Items per page of the list read with filter_type or at")] = 50,
 ):
@@ -338,18 +338,22 @@ def get_network_by_graph_time(
         Use 'ip_address' to find which network a specific IP belongs to.
 
     Output fields:
-        dict: A dictionary containing network information.
+        dict with items: network objects {type: network, prefix} with is_backuped,
+        areas, and advertised_by: [{type: node, node_id, display_name, systemid, router_id, cost, area (null for an external route),
+        metric_type: intra, E1, E2, or null on IS-IS}]. The same item for every query:
+        a lookup by node_id or address lists each matching network with all its advertisers.
 
     Examples:
         - get_network_by_graph_time("graph123", node_id="10.10.10.1")  # All networks terminated by OSPF Router ID
         - get_network_by_graph_time("graph123", node_id="1921.6800.1001")  # All networks terminated by IS-IS System ID
         - get_network_by_graph_time("graph123", ip_address="192.168.1.5")  # Find network for IP 192.168.1.5
 
-    Equivalent to GET /network/{graph_time}, or GET /graph/{graph_time}/networks with filter_type or at.
+    Equivalent to GET /network/{graph_time}, or GET /graph/{graph_time}/networks with filter_type or with at alone.
     """
-    if filter_type or at:
-        if network_w_digit_mask or ip_address or node_id:
-            raise ValueError("filter_type and at cannot be combined with network_w_digit_mask, ip_address or node_id")
+    is_lookup = bool(network_w_digit_mask or ip_address or node_id)
+    if filter_type or (at and not is_lookup):
+        if is_lookup:
+            raise ValueError("filter_type cannot be combined with network_w_digit_mask, ip_address or node_id")
         params = {"filter_type": filter_type} if filter_type else {}
         if at:
             params["at"] = at
@@ -365,6 +369,8 @@ def get_network_by_graph_time(
         params["ip_address"] = ip_address
     if node_id:
         params["node_id"] = node_id
+    if at:
+        params["at"] = at
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
     raise_for_status_with_context(resp, graph_time)
@@ -385,7 +391,7 @@ def get_graph_status(graph_time: GraphTime) -> dict:
 
     Output fields:
         dict: A dictionary containing status information with keys:
-            - status: The overall status (ok, warning, critical, no_monitoring_data)
+            - status: The overall status (ok, warning, critical, no_monitoring_data: no watcher monitors the graph)
             - details: Dictionary with detailed information including:
                 - is_connected: Boolean indicating if graph is connected (Полносвязный граф)
                 - up_node_events: Count of node up events (Восстановление узла)
@@ -393,7 +399,7 @@ def get_graph_status(graph_time: GraphTime) -> dict:
                 - all_host_up_down_events: Count of all host up/down events
                 - network_up_down_events: Count of network up/down events (Падение сети)
                 - adjacency_cost_change_events: Count of adjacency cost change events (изменение стоимости линка)
-                - top_unstable_devices: Top-N [{device, event_count}] sorted desc (самые нестабильные устройства)
+                - top_unstable_devices: Top-N node objects, each with event_count, sorted desc (самые нестабильные устройства)
 
     Equivalent to GET /graph/{graph_time}/status.
     """
@@ -412,6 +418,8 @@ def get_network_events(
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
+    page: Page = 1,
+    per_page: Annotated[int, Field(description="Events per page")] = 50,
 ) -> NetworkEventsResponse:
     """
     Description:
@@ -421,18 +429,21 @@ def get_network_events(
         Manually uploaded or YAML graphs are not monitored and have no events;
         first call get_all_graphs(is_monitored=true, latest_only=true) to pick a
         monitored graph_time.
-        Treat any cost change to or from -1 as down (падение) or up (восстановление) event.
 
     Output fields:
-        NetworkEventsResponse: A dictionary containing network event information with keys:
-            - network_up_down_events: List of NetworkUpDownEvent objects
-            - network_cost_change_events: List of NetworkMetricChangeEvent objects
+        NetworkEventsResponse: A dictionary with keys:
+            - items: one page of network events, oldest first, each once: NetworkUpDownEvent (event_status up or down) and
+              NetworkMetricChangeEvent (event_status changed). The kind is event_name, the state event_status.
+              old_cost is null for a network that came up, new_cost for one that went down.
+            - pagination: page, per_page, total, total_pages
+        In every event event_detected_by is the router that advertised the change, a node
+        {type: node, node_id, display_name, systemid, router_id}; event_object is the network {type: network, prefix}.
 
     Equivalent to GET /events/{graph_time}/networks.
     """
     require_watcher_graph(graph_time)
     url = f"{API_BASE}/events/{graph_time}/networks"
-    params = {}
+    params = {"page": page, "per_page": per_page}
     if last_minutes:
         params["last_minutes"] = last_minutes
     else:
@@ -455,31 +466,40 @@ def get_adjacency_events(
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
+    page: Page = 1,
+    per_page: Annotated[int, Field(description="Events per page")] = 50,
 ) -> AdjacencyEventsResponse:
     """
     Description:
-        This tool returns links/adjacencies events including nodes/hosts up/down events.
+        This tool returns links/adjacencies events including nodes/hosts up/down events, as one paged list.
         Use this tool only to get details about nodes/hosts events.
-        SRv6 locator and End.X changes are also returned here in srv6_events.
+        SRv6 locator and End.X changes are also returned here.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true).
         Manually uploaded or YAML graphs are not monitored and have no events;
         first call get_all_graphs(is_monitored=true, latest_only=true) to pick a
         monitored graph_time.
-        Treat any cost change to or from -1 as down (падение) or up (восстановление) event.
 
     Output fields:
-        AdjacencyEventsResponse: A dictionary containing adjacency event information with keys:
-            - all_host_up_down_events: List of all Up/Down nodes/hosts events (Восстановление узла, Падение узла). List includes all events even recovered events (when node is up after being down).
-            - single_host_up_events: List of Up nodes/hosts events (Восстановление узла) from the time when graph was collected.
-            - single_host_down_events: List of Down nodes/hosts events (Падение узла) from the time when graph was collected.
-            - adjacency_cost_change_events: List of link/adjacency cost (or other metrics) change events  (изменение стоимости линка)
-            - srv6_events: SRv6 locator changes (event_name srv6_locator, locator prefix and algorithm) and End.X changes (event_name srv6_end_x, neighbor router, SID, optional LAN neighbor System ID and local/remote IP addresses). Common fields identify the advertising router, status, level and topology; changed events include attribute/old_value/new_value, and non-down events include item.
+        AdjacencyEventsResponse: A dictionary with keys:
+            - items: one page of events, oldest first, each once. The kind is event_name and the state event_status
+              (up, down or changed): adjacency (a link went down or came up),
+              metric (a link cost changed), temetric (TE attribute change), srv6_locator and srv6_end_x (SRv6 changes; locator prefix and algorithm, SID,
+              and the LAN neighbor router as a node when the link does not name it), sr_capability,
+              prefix_sid and adj_sid. Changed events include attribute/old_value/new_value, and non-down events include item.
+              old_cost is null for an adjacency that came up, new_cost for one that went down.
+              In every event event_detected_by is the router that reported it, a node
+              {type: node, node_id, display_name, systemid, router_id}; event_object is what changed: the link
+              {type: link, edge_key, src, dst, local_ip_address, remote_ip_address, cost} for adjacency, metric, temetric,
+              srv6_end_x and adj_sid events (both routers report an up or a down of the same link; for the other changes src is the
+              router that changed), the network {type: network, prefix} for
+              srv6_locator and prefix_sid events, a node for sr_capability events.
+            - pagination: page, per_page, total, total_pages
 
     Equivalent to GET /events/{graph_time}/adjacency.
     """
     require_watcher_graph(graph_time)
     url = f"{API_BASE}/events/{graph_time}/adjacency"
-    params = {}
+    params = {"page": page, "per_page": per_page}
     if last_minutes:
         params["last_minutes"] = last_minutes
     else:
@@ -497,45 +517,40 @@ def get_adjacency_events(
     tags={"read"},
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
 )
-def get_events_timeline(
+def get_events_summary(
     graph_time: GraphTime,
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
-    page: Annotated[int, Field(description="Page number, 1-indexed, over the waves list")] = 1,
-    per_page: Annotated[int, Field(description="Number of waves per page")] = 20,
-) -> EventsTimelineResponse:
+    page: Page = 1,
+    per_page: Annotated[int, Field(description="Items per page")] = 50,
+) -> EventsSummaryResponse:
     """
     Description:
-        This tool returns node/host up/down events already grouped into
-        chronological time waves (server-side), so you can narrate a network
-        incident ("instability started at T from device X; a flapping burst
-        from device Y; reconverged at T+n") without scanning hundreds of raw
-        events. Waves hold adjacency up/down only: metric (cost) changes are
-        not in them, so for "what happened" also call get_adjacency_events for
-        the same window and report its cost changes with the waves.
+        This tool tells what changed in a window: per link, LAN or prefix how often, between which times and the
+        longest calm, so you can say what is still down, what flapped and how steadily without scanning raw events.
+        It reads adjacency up/down, IGP cost changes of links, prefix up/down and prefix cost changes; TE attributes,
+        SR, SRv6 and router flags are in the events of get_adjacency_events.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true);
         first call get_all_graphs(is_monitored=true, latest_only=true).
-        Returns wave summaries only (no nested event arrays): to get a wave's
-        individual events, call get_adjacency_events with that wave's
-        start_ts/end_ts.
+        To read the events of an item, call get_adjacency_events and get_network_events with that item's
+        start_time and end_time.
 
     Output fields:
-        EventsTimelineResponse: A dictionary with keys:
+        EventsSummaryResponse: A dictionary with keys:
             - graph_time, watcher_name
-            - gap_multiplier, median_gap_sec: how the grouping was computed
-            - waves: list of per-wave summaries, each with wave_number, start_ts,
-              end_ts (ISO 8601, reusable as start_time/end_time), duration_sec,
-              event_count, distinct_devices, trigger_device,
-              pattern ("outage" left down / "flap" down then up / "up" only ups),
-              converged (recovery seen within the queried window; a recovery
-              after end_time is not counted)
+            - items: the objects that are down now first, then the most changed. Each has event_object (a link or
+              a prefix), event_status (the state at the end of the window, "up" or "down"; a link is down until both its
+              routers tell it is back, a prefix is up while any router advertises it; "changed" for a cost), count (how often it went down, or came up if it only came up; for a cost, how often it changed;
+              a break told by both routers counts once), start_time and end_time (its first and last change in the
+              window) and longest_calm_sec (whole seconds from a recovery to the next down, for a cost between two
+              changes; null when count is below 2)
             - pagination: page, per_page, total, total_pages
 
-    Equivalent to GET /events/{graph_time}/adjacency/timeline.
+    Equivalent to GET /events/{graph_time}/summary.
     """
     require_watcher_graph(graph_time)
-    url = f"{API_BASE}/events/{graph_time}/adjacency/timeline"
+    url = f"{API_BASE}/events/{graph_time}/summary"
     params = {"page": page, "per_page": per_page}
     if last_minutes:
         params["last_minutes"] = last_minutes
@@ -558,7 +573,7 @@ def get_nodes(
     graph_time: GraphTimeOrWatcher,
     protocol: Annotated[Optional[str], Field(description="Only return if graph matches protocol (ospf, ospfv3, isis, yaml, bgp)")] = None,
     watcher: Annotated[Optional[bool], Field(description="true for watcher-uploaded graphs, false for manually parsed")] = None,
-    area: Annotated[Optional[str], Field(description="Only return if graph contains this area, e.g. \"0\", \"0.0.0.1\", \"49.0001\"")] = None,
+    area: Annotated[Optional[str], Field(description="Only return if graph contains this area, in any spelling: \"0\", \"0.0.0.0\", \"49.0001\"")] = None,
     abr: Annotated[Optional[bool], Field(description="OSPF role filter: true returns only Area Border Routers (false: only non-ABRs)")] = None,
     asbr: Annotated[Optional[bool], Field(description="OSPF role filter: true returns only AS Boundary Routers (false: only non-ASBRs)")] = None,
     overload: Annotated[Optional[bool], Field(description="IS-IS filter: true returns only routers with the overload (OL) bit set")] = None,
@@ -587,8 +602,8 @@ def get_nodes(
 
     Output fields:
         dict with keys:
-            items: list of nodes with node_id (canonical graph name), display_name (human-readable
-                   text), hostname, systemid, networks_count, areas, is_isis,
+            items: list of node objects {type: node, node_id, display_name, systemid, router_id} with
+                   hostname, systemid, networks_count, areas, is_isis,
                    node_attributes (role flags: {"abr":1,"asbr":0,"maxmetric":0} for OSPF, {"overload":1,"attached":0} for IS-IS)
                    srv6_locators (IS-IS SRv6 only, absent when none: per level number, locators with prefix, mt_id, algorithm, metric and
                    end_sids, each with sid and behavior, the RFC 8986 code point, e.g. 1 End, 5 End.X, 18 End.DT6, 19 End.DT4, 20 End.DT46)
@@ -632,7 +647,7 @@ def get_edges(
     watcher: Annotated[Optional[bool], Field(description="Graph-level filter: watcher-uploaded vs manually parsed")] = None,
     area: Annotated[Optional[str], Field(description="Graph-level filter by area")] = None,
     edge_query_params: Annotated[Optional[dict], Field(description="Edge attribute filters as flat key=value pairs, exact match or range operators, e.g. {\"weight\": 10, \"temetric__gt\": 100}")] = None,
-    include: Annotated[Optional[List[str]], Field(description="Extra MPLS-TE fields, hidden by default: \"lsp_left_bw\" (TE bandwidth left on each edge after placed LSP tunnels), \"lsps\" (LSP tunnels traversing the edge), \"is_te_link\" (true when the link advertises at least one optional TE value; a zero counts, interface and neighbor addresses do not), \"edge_key\" (stable identity, needed for get_lsps(via_edge_key=) on parallel/ECMP edges)")] = None,
+    include: Annotated[Optional[List[str]], Field(description="Extra MPLS-TE fields, hidden by default: \"lsp_left_bw\" (TE bandwidth left on each edge after placed LSP tunnels), \"lsps\" (LSP tunnels traversing the edge), \"is_te_link\" (true when the link advertises at least one optional TE value; a zero counts, interface and neighbor addresses do not); every link carries edge_key")] = None,
     page: Page = 1,
     per_page: PerPage = 50,
     is_te_link: Annotated[Optional[bool], Field(description="true keeps only TE links, false only links that are not; any other type is rejected with HTTP 400")] = None,
@@ -653,14 +668,17 @@ def get_edges(
           weight=10, temetric__gt=100, unreserved_bw_0__lt=1000000000
         TE attributes (when present): temetric, admin_group, max_link_bw,
           max_rsrv_link_bw, unreserved_bw_0..7
-        IS-IS: isis_level=1 or isis_level=2
+        IS-IS: isis_level=1 or isis_level=2 (also matches a link in both levels)
         User-defined attributes (e.g. isp_provider=verizon) are also supported.
 
     Output fields:
         dict with keys:
-            items: list of edges with src, dst, weight, and optional TE/IS-IS/user-defined attrs
+            items: list of link objects {type: link, edge_key, src node, dst node,
+                   local_ip_address, remote_ip_address (null when unknown), cost} with optional TE/IS-IS/user-defined attrs;
+                   parallel links have different edge_key values
                    srv6_end_x (IS-IS SRv6 only, absent when the link has none): End.X SIDs of the link, each with sid, behavior,
-                   neighbor (system ID, LAN links only), mt_id and level
+                   neighbor (the LAN neighbor router as a node, null for point-to-point), mt_id and isis_level
+                   isis_levels (IS-IS only: the levels the link is in, [1, 2] for both, null outside IS-IS)
             pagination: page, per_page, total, total_pages
 
     Equivalent to GET /graph/{graph_time}/edges.
@@ -725,6 +743,11 @@ def get_lsps(
           ero_strict_hop_unreachable -- a strict ERO hop has no direct edge.
           endpoint_not_found -- src or dst is not in the graph.
 
+        Each tunnel is an lsp object {type: lsp, name, src, dst} (src and dst are nodes
+        {type: node, node_id, display_name, systemid, router_id}) with its settings. A path's path is
+        {cost, nodes, links} when include_path is set (always for one tunnel), null while
+        unplaced; its cost stays beside it. observed_sessions[].head_end is a node.
+
         Getting a single tunnel by lsp_name always
         includes each path's expanded node-name path; the list form omits it
         by default (include_path=True to get it there too, since it can be
@@ -764,7 +787,7 @@ def add_lsp(
     graph_time: GraphTime,
     lsp: Annotated[dict, Field(description="LSP tunnel definition, sent as the JSON body of POST /graph/{graph_time}/lsps")],
 ) -> dict:
-    """Add an MPLS TE LSP tunnel to a graph."""
+    """Add an MPLS TE LSP tunnel to a graph. The answer is the tunnel as an lsp object with its settings."""
     _require_write_enabled()
     url = f"{API_BASE}/graph/{graph_time}/lsps"
     resp = requests.post(url, headers=get_auth_headers(), json=lsp)
@@ -781,7 +804,7 @@ def update_lsp(
     lsp_name: Annotated[str, Field(description="Name of the tunnel to update")],
     changes: Annotated[dict, Field(description="Fields to change, sent as the JSON body of the PATCH request; set a new name to rename the tunnel")],
 ) -> dict:
-    """Update or rename an MPLS TE LSP tunnel."""
+    """Update or rename an MPLS TE LSP tunnel. The answer is the tunnel as an lsp object with its settings."""
     _require_write_enabled()
     url = f"{API_BASE}/graph/{graph_time}/lsps/{lsp_name}"
     resp = requests.patch(url, headers=get_auth_headers(), json=changes)
@@ -816,20 +839,17 @@ def get_shortest_path(
     src_node: Annotated[Union[str, List[str]], Field(description="Source Router ID, e.g. \"10.10.10.1\"; a list of sources answers the union of all source-target paths (underlay)")],
     dst_node: Annotated[Optional[Union[str, List[str]]], Field(description="One destination Router ID, or several, e.g. [\"20.20.20.1\", \"30.30.30.1\"]. Optional only with sid_list, where it is the router the list should end at")] = None,
     with_lsps: Annotated[bool, Field(description="If true, account for autoroute-enabled MPLS-TE tunnels as forwarding shortcuts: the path traffic actually takes given the tunnels currently in the graph. Off by default (a signaled LSP does not redirect traffic without autoroute on the tunnel); keep it off unless the question is about MPLS TE autoroute. One dst_node only; the API rejects it with several. Not with at")] = False,
-    failed_edges: Annotated[Optional[List[str]], Field(description="edge_key values from get_edges; the path with these links down (both directions)")] = None,
-    failed_nodes: Annotated[Optional[List[str]], Field(description="The path with these routers removed")] = None,
-    changed_edge_costs: Annotated[Optional[dict], Field(description="edge_key -> new cost of that direction; keyed by edge_key, unlike resolve_route (igraph id)")] = None,
-    at: Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it. Not with a network")] = None,
-    sid_list: Annotated[Optional[Union[str, List[str]]], Field(description="SRv6 SID list to walk from src_node, as one string or a list; SIDs and NEXT-CSID addresses separated by spaces, commas or new lines, 1 to 64 entries. Takes one src_node; no with_lsps or failures")] = None,
+    at: Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it")] = None,
+    sid_list: Annotated[Optional[Union[str, List[str]]], Field(description="SRv6 SID list to walk from src_node, as one string or a list; SIDs and NEXT-CSID addresses separated by spaces, commas or new lines, 1 to 64 entries. Takes one src_node; no with_lsps")] = None,
+    mt_id: MtId = None,
 ) -> dict:
     """
     Calculate the shortest path from one node to one or several destinations.
 
     Description:
-        Plain IGP shortest path by default. For "what if this link is down"
-        backup-path analysis, use get_what_if instead -- that
-        question now has its own endpoint (whole-network impact, not just a
-        recomputed path). Several dst_node values run one SPF from src_node and
+        Plain IGP shortest path by default. For "what if this link is down" or "if I change this
+        cost", use get_what_if with src_node and dst_node: it answers the paths
+        before and after together with the whole-network reaction. Several dst_node values run one SPF from src_node and
         return a cost/path per target plus the union of every target's edges
         (MST-style, for colouring several VTEPs' underlay at once); with_lsps
         takes one destination only.
@@ -837,43 +857,46 @@ def get_shortest_path(
     Routing of the request:
       - src_node or dst_node containing "/" is an IP or network; a host is
         given as x.x.x.x/32, since a bare IP is read as an OSPF Router ID
-      - failed_edges, failed_nodes or changed_edge_costs set: backup path,
-        one src and one dst, not with with_lsps
-      - src_node as a list: underlay; not with with_lsps or failures
+      - src_node as a list: underlay; not with with_lsps
       - sid_list set: walks the SRv6 SID list from src_node (dst_node optional)
         instead of computing a path; use it to check an SR policy or a SID list
         from the path answer, e.g. whether it reaches dst_node
 
     Output fields:
-        One dst_node: dict with spt_path_nodes_name_as_ll_in_ll (list of node-name
-          paths), cost, unbackup_paths_nodes_name_as_ll_in_ll.
-        Several dst_node: dict with targets (keyed by each destination: cost,
-          spt_path_nodes_name_as_ll_in_ll, unbackup_paths_nodes_name_as_ll_in_ll,
-          or error when unresolved), plus the edges every target's path crosses.
-        One dst_node on a graph with SRv6: also sid_lists, one entry per path in the order of
-          spt_path_nodes_name_as_ll_in_ll, each with mt_id and the SRv6 SID lists minimal and strict
-          (SIDs with sid, behavior, kind node/link); a list is null when a SID it needs is not advertised.
-          Absent without SRv6, for several dst_node, with with_lsps, and when failures are set.
-          Each entry also has compressed {minimal, strict}: the same lists with NEXT-CSID SIDs of
-          one block packed into 128-bit addresses, as items {sid, sids}.
-        sid_list set: dict with result {segments, cost, failure}, nodes, edges. A segment has sid,
-          behavior, kind, nodes, entry (list position), address, paths and cost. A list that stops
-          early is an answer: failure is {entry, address, reason, at, owner}, null when the whole
+        Routers, links and networks are objects with "type": node {node_id,
+        display_name, systemid, router_id}, link {edge_key, src node, dst node,
+        local_ip_address, remote_ip_address, cost}, network {prefix}; a path is
+        {cost, nodes, links} and equal-cost paths are a list of them.
+        One dst_node: dict with from, to (nodes), cost, paths, and
+          links_without_backup (links on the paths with no backup). Parallel
+          equal-cost links of one hop follow each other in a path's links; take
+          edge_key values for get_what_if from there. Decide whether a path crosses
+          a router by node_id. With with_lsps a tunnel hop is {type: lsp, name, src,
+          dst, cost}. On a graph with SRv6 each path also has sid_list {mt_id,
+          minimal, strict, compressed}: SIDs with sid, behavior, kind node/link; a
+          list is null when a SID it needs is not advertised.
+        Several dst_node: dict with from and targets, a list in the order sent of
+          {to, cost, paths, links_without_backup}, or {to, error} when unresolved.
+        A network or address end: from/to are networks and each path has matched,
+          the advertised prefix it followed.
+        src_node as a list (underlay): result {from, to (node lists), paths (every
+          source-target pair's paths), unreachable ([{from, to}] pairs with no path)}.
+        sid_list set: dict with result {from, segments, cost, failure}. A segment has sid,
+          behavior, kind, entry (list position), address, cost and paths (path objects). A list that stops
+          early is an answer: failure is {entry, address, reason, at (node), owner (node)}, null when the whole
           list was walked. reason is one of not_an_address (entry is no IPv6 address), unknown_sid
           (no advertised SID matches), unreachable (the router owning the next SID cannot be
           reached), ends_before_to (the list ends elsewhere than dst_node).
 
     Equivalent to GET /graph/{graph_time}/path/{src_node}/{dst_node}, or with the rules above
-    POST /graph/{graph_time}/srv6-path, GET /graph/{graph_time}/path/network, POST /graph/{graph_time}/analyse/spt-edge-failure
+    POST /graph/{graph_time}/srv6-path, GET /graph/{graph_time}/path/network
     or POST /graph/{graph_time}/analyse/underlay.
     """
-    changed_costs = _get_changed_costs(changed_edge_costs)
-    failures = {name: value for name, value in
-                {"failed_edges": failed_edges, "failed_nodes": failed_nodes, "changed_costs": changed_costs}.items()
-                if value}
     if sid_list:
-        if not isinstance(src_node, str) or with_lsps or failures or (isinstance(dst_node, list) and len(dst_node) != 1):
-            raise ValueError("sid_list takes one src_node and at most one dst_node, not with_lsps or failures")
+        if mt_id is not None:
+            raise ValueError("mt_id does not apply to sid_list")
+        if not isinstance(src_node, str) or with_lsps or (isinstance(dst_node, list) and len(dst_node) != 1):
+            raise ValueError("sid_list takes one src_node and at most one dst_node, not with_lsps")
         body = {"head": src_node, "sid_list": sid_list if isinstance(sid_list, str) else " ".join(sid_list)}
         if dst_node:
             body["to"] = dst_node[0] if isinstance(dst_node, list) else dst_node
@@ -884,32 +907,27 @@ def get_shortest_path(
     if not dst_node:
         raise ValueError("dst_node is required without sid_list")
     several_sources = isinstance(src_node, list)
-    several_targets = isinstance(dst_node, list) and len(dst_node) > 1
     is_network = isinstance(src_node, str) and isinstance(dst_node, str) and "/" in src_node + dst_node
-    if with_lsps and (failures or several_sources or is_network or at):
-        raise ValueError("with_lsps cannot be combined with failures, several sources, a network or at")
+    if with_lsps and (several_sources or is_network or at):
+        raise ValueError("with_lsps cannot be combined with several sources, a network or at")
     if isinstance(dst_node, list) and not dst_node:
         raise ValueError("dst_node must not be an empty list")
     if any("/" in name for name in (dst_node if isinstance(dst_node, list) else [])):
         raise ValueError("a network goes in dst_node as a string, not in a list")
-    if failures and (several_sources or several_targets or is_network):
-        raise ValueError("failed_edges, failed_nodes and changed_edge_costs take one src_node and one dst_node, not a network")
-    if at and is_network:
-        raise ValueError("at does not apply to a network path")
     base = f"{API_BASE}/graph/{graph_time}"
-    if several_sources or failures:
+    if several_sources:
         targets = dst_node if isinstance(dst_node, list) else [dst_node]
-        if several_sources:
-            url, body = f"{base}/analyse/underlay", {"from": src_node, "to": targets}
-        else:
-            url, body = f"{base}/analyse/spt-edge-failure", {"from": src_node, "to": targets[0], **failures}
-        resp = requests.post(url, json=body, params={"at": at} if at else {}, headers=get_auth_headers())
+        body = {"from": src_node, "to": targets, **({"mt_id": mt_id} if mt_id is not None else {})}
+        resp = requests.post(f"{base}/analyse/underlay", json=body, params={"at": at} if at else {}, headers=get_auth_headers())
         raise_for_status_with_context(resp, graph_time)
         return resp.json()
     if is_network:
-        resp = requests.get(
-            f"{base}/path/network", params={"src_ip_or_network": src_node, "dst_ip_or_network": dst_node},
-            headers=get_auth_headers())
+        params = {"src_ip_or_network": src_node, "dst_ip_or_network": dst_node}
+        if at:
+            params["at"] = at
+        if mt_id is not None:
+            params["mt_id"] = mt_id
+        resp = requests.get(f"{base}/path/network", params=params, headers=get_auth_headers())
         raise_for_status_with_context(resp, graph_time)
         return resp.json()
     dst = ",".join(dst_node) if isinstance(dst_node, list) else dst_node
@@ -919,6 +937,8 @@ def get_shortest_path(
         params["with_lsps"] = "true"
     if at:
         params["at"] = at
+    if mt_id is not None:
+        params["mt_id"] = mt_id
 
     resp = requests.get(url, params=params, headers=get_auth_headers())
     raise_for_status_with_context(resp, graph_time)
@@ -940,9 +960,15 @@ def get_what_if(
     changed_edge_costs: Annotated[Optional[dict], Field(description="edge_key -> new cost of that one direction; changing both directions requires both edge_key values from get_edges(src_node, dst_node)")] = None,
     shared_media: Annotated[bool, Field(description="If true, failing one link on a multi-access segment fails every adjacency on that segment")] = False,
     at: Annotated[Optional[str], Field(description="ISO 8601 moment whose watcher-derived graph state is the simulation baseline")] = None,
+    src_node: Annotated[Optional[str], Field(description="Router ID or hostname a path starts at; with dst_node the answer adds that path before and after the change")] = None,
+    dst_node: Annotated[Optional[str], Field(description="Router ID, hostname, prefix or address (e.g. 0.0.0.0/0) the path goes to; for a prefix the path ends at the router the route leaves through")] = None,
+    change: Annotated[str, Field(description="increase lists the links that gain shortest paths, decrease the links that lose them")] = "increase",
+    page: Annotated[int, Field(description="Page of result.links, from 1")] = 1,
+    per_page: Annotated[int, Field(description="Links per page; the biggest changes come first")] = 50,
+    mt_id: MtId = None,
 ) -> dict:
     """
-    Predict the whole-network reaction to topology or link-cost changes.
+    Predict how the network and one path react to topology or link-cost changes.
 
     Description:
         Use this for routers failing, links failing, or directed link costs
@@ -952,16 +978,30 @@ def get_what_if(
         edge_key from get_edges(src_node, dst_node). An edge_key names one
         direction: "the cost between A and B" means both directions, so pass
         both keys; one direction only for "from A to B". Parallel links have
-        different keys. This is a simulation only and does not
-        mutate the graph.
+        different keys. Add src_node and dst_node when the question is about
+        one path, e.g. "where will the default route of R1 leave if ...".
+        This is a simulation only and does not mutate the graph.
 
     Output fields:
-        dict with result, nodes and edges:
-            - result: connected, more_traffic and less_traffic (numbers of
-              links that gain or lose shortest paths), pairs (total, changed
-              and unreachable router pairs), and parts
-            - nodes: per-node effects
-            - edges: per-link shortest-path counts before and after the changes
+        dict with result and pagination. Routers, links and networks are objects
+        with "type": node {node_id, display_name, systemid, router_id}, link {edge_key,
+        src node, dst node, local_ip_address, remote_ip_address, cost},
+        network {prefix}.
+            - result.connected; result.subgraphs: the routers of each piece the
+              network falls into, largest first, empty while it stays connected
+            - result.links: links of the chosen change plus paths_before and
+              paths_after (shortest paths between all router pairs through the
+              link; a count of paths, not a percentage), biggest change first
+            - result.links_total: {increase: how many links carry more shortest
+              paths after the change, decrease: how many carry fewer}; both
+              counts come in every answer, whatever change asks for
+            - with src_node and dst_node: result.from (node), result.to (node or
+              network), result.paths_before (the paths now; report them next to
+              paths_after) and result.paths_after, each a list of equal-cost
+              paths {cost, nodes, links}; for a network the last node is the
+              router the route leaves through, cost the cost to reach it;
+              paths_after is empty when the change leaves no path
+            - pagination: page, per_page, total, total_pages of result.links
 
     Equivalent to POST /graph/{graph_time}/analyse/what-if.
     """
@@ -975,13 +1015,16 @@ def get_what_if(
     }
     if not changes:
         raise ValueError("at least one of failed_edges, failed_nodes or changed_edge_costs must be non-empty")
+    if bool(src_node) != bool(dst_node):
+        raise ValueError("src_node and dst_node go together")
 
     url = f"{API_BASE}/graph/{graph_time}/analyse/what-if"
-    body = {**changes, "shared_media": shared_media}
+    body = {**changes, "shared_media": shared_media, **({"from": src_node, "to": dst_node} if src_node else {}),
+            **({"mt_id": mt_id} if mt_id is not None else {})}
     resp = requests.post(
         url,
         json=body,
-        params={"at": at} if at else {},
+        params={"change": change, "page": page, "per_page": per_page, **({"at": at} if at else {})},
         headers=get_auth_headers(),
     )
     raise_for_status_with_context(resp, graph_time)
@@ -1003,7 +1046,7 @@ def get_cspf_path(
     admin_include_all: Annotated[Optional[List[str]], Field(description="Admin groups, all required")] = None,
     srlg_exclude: Annotated[Optional[List[int]], Field(description="SRLG ids to exclude")] = None,
     setup_priority: Annotated[int, Field(description="RSVP-TE setup priority (0-7, default 7); selects which advertised Unreserved Bandwidth pool the bandwidth check runs against")] = 7,
-    level: Annotated[Optional[int], Field(description="IS-IS level, 1 or 2. Restricts the path to links that advertised their TE data at that level; omit for no level restriction. No effect on a non-IS-IS graph. Fails with isis_level_calculation_unavailable on a graph stored before per-level IS-IS data existed (re-upload the LSDB), and with isis_level_unavailable_for_yaml_diagram on a YAML diagram")] = None,
+    isis_level: Annotated[Optional[int], Field(description="IS-IS level, 1 or 2. Restricts the path to links that advertised their TE data at that level; omit for no level restriction. No effect on a non-IS-IS graph. Fails with isis_level_calculation_unavailable on a graph stored before per-level IS-IS data existed (re-upload the LSDB), and with isis_level_unavailable_for_yaml_diagram on a YAML diagram")] = None,
 ) -> CspfPathResponse:
     """
     Constrained-shortest-path (CSPF) query between two nodes.
@@ -1018,8 +1061,12 @@ def get_cspf_path(
 
     Output fields:
         CspfPathResponse: dict with keys:
-            - path: list of node names (empty if no path satisfies the constraints)
-            - cost: total path metric (null if unplaced)
+            - from: the source as a node; when the graph has no such router there is no `from` and
+              `requested_from` holds the source as sent
+            - to: the target as a node; when the graph has no such router there is no `to` and
+              `requested` holds the target as sent
+            - paths: list of {cost, nodes, links} (empty if no path satisfies the constraints)
+            - cost: total path metric (null if there is no path)
             - reason: why placement failed, e.g. which constraint removed the only path
               (empty string on success)
 
@@ -1027,8 +1074,8 @@ def get_cspf_path(
     """
     url = f"{API_BASE}/graph/{graph_time}/cspf-path/{node_a}/{node_b}"
     params: dict = {"metric_type": metric_type, "setup_priority": setup_priority}
-    if level is not None:
-        params["level"] = level
+    if isis_level is not None:
+        params["isis_level"] = isis_level
     if bandwidth:
         params["bandwidth"] = bandwidth
     if admin_exclude_any:
@@ -1052,88 +1099,41 @@ def get_cspf_path(
     tags={"read"},
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
 )
-def get_node_failure_reaction(
-    graph_time: GraphTime,
-    failed_nodes: Annotated[list[str], Field(description="Node names of the failed routers, e.g. [\"10.10.10.2\"]")],
-) -> NetworkReactionResponse:
-    """
-    Predict the whole-network impact if one or more routers go down.
-
-    Description:
-        Whether the graph stays connected and which links see more or less
-        traffic once these routers fail. A simulation only: nothing is
-        changed in the graph.
-        For link cost changes or several kinds of change at once, use get_what_if.
-
-    Output fields:
-        NetworkReactionResponse: the same keys as get_edge_failure_reaction.
-
-    Equivalent to POST /network-reaction/node-failure/.
-    """
-    url = f"{API_BASE}/network-reaction/node-failure/"
-    payload = {"graph_time": graph_time, "failed_nodes_list": failed_nodes}
-
-    resp = requests.post(url, json=payload, headers=get_auth_headers())
-    raise_for_status_with_context(resp, graph_time)
-    return resp.json()
-
-
-@mcp.tool(
-    tags={"read"},
-    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
-)
-def get_edge_failure_reaction(
-    graph_time: GraphTime,
-    failed_edges: Annotated[list[list[str]], Field(description="Pairs of node names identifying each failed link, e.g. [[\"10.10.10.1\", \"10.10.10.2\"]]")],
-) -> NetworkReactionResponse:
-    """
-    Predict the whole-network impact if one or more links go down.
-
-    Description:
-        Same shape as get_node_failure_reaction, for links instead of
-        nodes: whether the graph stays connected, and the traffic
-        rerouting pattern (which links see more/less traffic). This is a
-        simulation only: it does not fail any link or otherwise mutate the
-        graph.
-        For link cost changes or several kinds of change at once, use get_what_if.
-
-    Output fields:
-        NetworkReactionResponse: dict with keys:
-            - isGraphStillConnected: bool
-            - affectedLinks: {sptPathsIncreasedInPercent, sptPathsDecreasedInPercent},
-              each a list of {edge_key, from, to, value}, one per link direction, value in percent
-            - disjointedNodes: list of node-name groups, if the graph split
-
-    Equivalent to POST /network-reaction/edge-failure/.
-    """
-    url = f"{API_BASE}/network-reaction/edge-failure/"
-    payload = {"graph_time": graph_time, "failed_edges_list": failed_edges}
-
-    resp = requests.post(url, json=payload, headers=get_auth_headers())
-    raise_for_status_with_context(resp, graph_time)
-    return resp.json()
-
-
-@mcp.tool(
-    tags={"read"},
-    annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
-)
 def get_graph_analysis(
     graph_time: GraphTime,
-    kind: Annotated[str, Field(description="central-nodes, most-loaded, single-point-of-failure, fault-tolerant, heatmap, unsym-paths, unidir-edges, backup-paths-in-ecmp, duplicated-terminated-networks or network-score")],
+    kind: Annotated[str, Field(description="central-nodes, most-loaded, single-point-of-failure, fault-tolerant, heatmap, unsym-paths, unidir-edges, asymmetric-edges, backup-paths-in-ecmp, duplicated-terminated-networks, duplicated-sids or network-score")],
     at: At = None,
+    page: Annotated[int, Field(description="Page of the report's lists, from 1; check pagination.total_pages")] = 1,
+    per_page: Annotated[int, Field(description="Items per page, at most 200")] = 200,
 ) -> dict:
     """
     Whole-graph report: central routers, most loaded links, single points of failure and more.
 
     Output fields:
-        dict with result, nodes and edges. The routers and links the report names are in nodes and
-        edges; backup-paths-in-ecmp and duplicated-terminated-networks list rows in result.rows;
-        network-score answers result.total, max, percentage and details.
+        dict with result and pagination. Routers and links are objects with "type": node
+        {node_id, display_name, systemid, router_id}, link {edge_key, src node, dst node,
+        local_ip_address, remote_ip_address, cost}. result holds typed lists:
+            - central-nodes, fault-tolerant: nodes
+            - single-point-of-failure: nodes, each with cut_off_nodes (routers cut off), most first
+            - most-loaded: nodes and links, each with rank (0 is the busiest) and percentage
+              (share of router pairs whose shortest paths cross it)
+            - heatmap: nodes with backuped_hosts and not_backuped_hosts
+            - unidir-edges: links that have no reverse
+            - asymmetric-edges: links: every directed link whose cost differs from its reverse,
+              parallel links included; the reverse of a link has src/dst and the two
+              addresses swapped
+            - unsym-paths: outbound_only_links and inbound_only_links (links a router uses only
+              on its outgoing, or only on its incoming, shortest paths)
+            - backup-paths-in-ecmp: ecmp_neighbors [{src, dst}]
+            - duplicated-terminated-networks: networks (as get_network_by_graph_time items) and
+              their neighbor_groups
+            - duplicated-sids: sid_problems [{problem, sid, nodes}]
+            - network-score: total, max, percentage and details
+        Lists are paged together; read every page (pagination.total_pages) before stating a count.
 
     Equivalent to GET /graph/{graph_time}/analyse/{kind}.
     """
-    params = {"at": at} if at else {}
+    params = {"page": page, "per_page": per_page, **({"at": at} if at else {})}
     resp = requests.get(f"{API_BASE}/graph/{graph_time}/analyse/{kind}", params=params, headers=get_auth_headers())
     raise_for_status_with_context(resp, graph_time)
     return resp.json()
@@ -1148,18 +1148,21 @@ def get_path_tree(
     node: Annotated[str, Field(description="Node name, hostname or IS-IS System ID")],
     direction: Annotated[str, Field(description="\"out\" for paths from the node (default), \"in\" for paths to it")] = 'out',
     at: At = None,
+    mt_id: MtId = None,
 ) -> dict:
     """
     The shortest-path tree rooted at one router, equal-cost paths included.
 
     Output fields:
-        dict with result {root, direction}, nodes and edges (the links of the tree).
+        dict with result {root (node), direction, links (link objects of the tree)}.
 
     Equivalent to GET /graph/{graph_time}/path/{node}.
     """
     params = {"direction": direction}
     if at:
         params["at"] = at
+    if mt_id is not None:
+        params["mt_id"] = mt_id
     resp = requests.get(f"{API_BASE}/graph/{graph_time}/path/{node}", params=params, headers=get_auth_headers())
     raise_for_status_with_context(resp, graph_time)
     return resp.json()
@@ -1212,8 +1215,8 @@ def list_bgp_nodes(
     List the BGP speakers of a BGP graph epoch.
 
     Output fields:
-        dict with keys: items (list of BgpNode, each with rib_view, can_build_path,
-        observed_by), pagination
+        dict with keys: items (list of BgpNode: a node {type: node, node_id, display_name, systemid, router_id}
+        with asn, rib_view, can_build_path, observed_by as a list of nodes), pagination
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/nodes.
     """
@@ -1243,7 +1246,8 @@ def list_bgp_sessions(
     List BGP peering sessions of a BGP graph epoch.
 
     Output fields:
-        dict with keys: items (list of BgpSession), pagination
+        dict with keys: items (list of BgpSession; src and dst are nodes
+        {type: node, node_id, display_name, systemid, router_id}), pagination
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/sessions.
     """
@@ -1285,9 +1289,8 @@ def search_bgp_routes(
     peer_ip: Annotated[Optional[str], Field(description="Filter by peer IP address")] = None,
     nexthop: Annotated[Optional[str], Field(description="Filter by next hop")] = None,
     bmp_source: Annotated[Optional[str], Field(description="Ignored when router_id is set")] = None,
-    table_filters: Annotated[Optional[str], Field(description="URL-encoded JSON object keyed by route column, e.g. '{\"communities\":{\"conditions\":[{\"join\":\"and\",\"operator\":\"contains\",\"value\":\"65000:100\"}]}}'. Ignored when router_id is set")] = None,
     ribs: Annotated[Optional[str], Field(description="Comma-separated exact RIB-tag set to match against the folded policy set, e.g. \"loc-rib,post\"")] = None,
-    sort: Annotated[Optional[str], Field(description="Indexed route column to order by")] = None,
+    sort: Annotated[Optional[str], Field(description="Route column to order by: afi, safi, prefix_len, local_pref, med, prefix, nexthop or peer_ip")] = None,
     order: Annotated[str, Field(description="asc or desc")] = 'asc',
     page: Page = 1,
     per_page: PerPage = 50,
@@ -1300,8 +1303,9 @@ def search_bgp_routes(
         (GET /routes). With router_id, scopes the search to that speaker's
         own resolved RIB view (GET /node/{router_id}/routes) -- the routes
         that speaker actually holds, folded on the same path definition; that
-        scoped form does not accept bmp_source or table_filters (rib_view is
-        already a single table). bmp_source and bmp_ribs come back as arrays.
+        scoped form does not accept bmp_source (rib_view is
+        already a single table). bmp_source is a list of nodes {type: node, node_id,
+        display_name, systemid, router_id}, bmp_ribs a list of strings; originator is a node or null.
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/routes or
     GET /bgp-graph/{bgp_graph_time}/node/{router_id}/routes.
@@ -1328,8 +1332,6 @@ def search_bgp_routes(
     if not router_id:
         if bmp_source:
             params["bmp_source"] = bmp_source
-        if table_filters:
-            params["table_filters"] = table_filters
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
     raise_for_status_with_context(resp, bgp_graph_time)
@@ -1394,7 +1396,8 @@ def compare_bgp_routes(
 
     Output fields:
         dict with key: items (list of BgpRouteDiffRow; diff_status is
-        added|withdrawn|changed, a changed row also carries diff_prev).
+        added|withdrawn|changed, a changed row also carries diff_prev, whose originator
+        and bmp_source are nodes like in a route row).
         There is no total: count the rows per diff_status and quote those counts.
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/routes/compare.
@@ -1414,23 +1417,27 @@ def compare_bgp_routes(
     tags={"read"},
     annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True),
 )
-def get_bgp_events_timeline(
+def get_bgp_events(
     bgp_graph_time: BgpGraphTime,
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: Annotated[Optional[int], Field(description="Look back this many minutes from end_time (default now); overrides start_time")] = None,
     event_name: Annotated[Optional[str], Field(description="Filter by event name")] = None,
     event_status: Annotated[Optional[str], Field(description="Filter by event status")] = None,
-    as_rows: Annotated[bool, Field(description="Return one flat row per event instead of the timeline aggregate")] = False,
+    page: Page = 1,
+    per_page: PerPage = 50,
 ) -> dict:
     """
-    BGP monitoring events (session up/down, route churn), grouped into a
-    timeline by default.
+    BGP monitoring events (session up/down, route churn), newest first.
+
+    A peer row names its two routers as src and dst (nodes
+    {type: node, node_id, display_name, systemid, router_id}); a route row carries bmp_source as a list of nodes.
+    Quote pagination.total for a count of events, never the length of one page.
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/events.
     """
     url = f"{API_BASE}/bgp-graph/{bgp_graph_time}/events"
-    params: dict = {}
+    params: dict = {"page": page, "per_page": per_page}
     if last_minutes:
         params["last_minutes"] = last_minutes
         if end_time:
@@ -1444,8 +1451,6 @@ def get_bgp_events_timeline(
         params["event_name"] = event_name
     if event_status:
         params["event_status"] = event_status
-    if as_rows:
-        params["response_format"] = "rows"
     resp = requests.get(url, headers=get_auth_headers(), params=params)
     raise_for_status_with_context(resp, bgp_graph_time)
     return resp.json()
@@ -1460,7 +1465,7 @@ def list_bgp_bindings(bgp_graph_time: BgpGraphTime) -> BgpBindingsResponse:
     List the BGP-to-IGP graph bindings known for a BGP graph epoch.
 
     Output fields:
-        dict with key: items (list of BgpBinding)
+        dict with key: items (list of BgpBinding; matched_nodes is a list of nodes)
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/bindings.
     """
@@ -1480,7 +1485,8 @@ def get_bgp_binding(
 ) -> BgpBinding:
     """
     Fetch one BGP-to-IGP graph binding: which IGP graph this BGP epoch is
-    correlated with, and how confidently (matched_rids, source_coverage, state).
+    correlated with, and how confidently (matched_nodes, source_coverage, state).
+    matched_nodes is a list of nodes {type: node, node_id, display_name, systemid, router_id}.
 
     Equivalent to GET /bgp-graph/{bgp_graph_time}/{graph_time}/binding.
     """
@@ -1503,12 +1509,22 @@ def resolve_route(
     rd: Annotated[Optional[str], Field(description="Names the VPN by route distinguisher")] = None,
     evidence: Annotated[str, Field(description="pre_policy, post_policy, loc_rib, or fib: what the answer rests on when start_node's table is not observed directly")] = 'loc_rib',
     with_lsps: Annotated[bool, Field(description="Let MPLS TE LSPs override the plain IGP path")] = True,
-    changed_edge_costs: Annotated[Optional[dict], Field(description="igraph edge id -> new metric, for what-if cost planning")] = None,
+    mt_id: MtId = None,
 ) -> dict:
     """
     Resolve the path a router would take to a destination, one row per
     routing decision -- hands off between static/BGP/IGP/LSP whenever one of
-    them overrides the plain SPF path.
+    them overrides the plain SPF path. A destination address no specific
+    prefix covers follows the default route (0.0.0.0/0).
+
+    Output fields:
+        from (node), to (node, or network exactly as asked), rows (routing
+        decisions: router node, matched network or lsp, nexthop (a node when
+        the next hop is a router of the graph, else null) and nexthop_address (the
+        address when it is not, else null), route_source, admin_distance), paths (equal-cost path
+        objects {cost, nodes, links}; toward a network each has matched, the
+        prefix it followed; the last node is where the route leaves), overload,
+        status, warning. Routers, links and networks are objects with "type".
 
     Equivalent to POST /graph/{graph_time}/route-resolution/{start_node}.
     """
@@ -1520,8 +1536,8 @@ def resolve_route(
         body["vrf"] = vrf
     if rd:
         body["rd"] = rd
-    if changed_edge_costs:
-        body["changed_edge_costs"] = changed_edge_costs
+    if mt_id is not None:
+        body["mt_id"] = mt_id
 
     resp = requests.post(url, json=body, headers=get_auth_headers())
     raise_for_status_with_context(resp, graph_time)
@@ -1542,7 +1558,7 @@ def get_vrf_inventory(
     distinguishers, and per-address-family import/export route targets.
 
     Output fields:
-        dict with key: items (list of Vrf)
+        dict with key: items (list of Vrf; node is the router {type: node, node_id, display_name, systemid, router_id})
 
     Equivalent to GET /graph/{graph_time}/vrfs.
     """
@@ -1613,7 +1629,7 @@ def get_routes(
 
     Output fields:
         dict with items (route rows, current state carries the winning
-        nexthop) and pagination. An EVPN row's evpn.route_type is the EVPN
+        nexthop: the router that holds the address in a session of the same BGP graph, or null, with nexthop_address, the address) and pagination. An EVPN row's evpn.route_type is the EVPN
         route type: RT-1 Ethernet A-D, RT-2 MAC/IP, RT-3 IMET, RT-4 Ethernet
         Segment, RT-5 IP prefix.
 

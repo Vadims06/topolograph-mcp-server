@@ -27,14 +27,14 @@ def sent_params(server, monkeypatch):
     return captured
 
 
-@pytest.mark.parametrize("level", [1, 2])
-def test_level_is_sent_as_query_parameter(server, sent_params, level):
-    server.get_cspf_path.fn(graph_time="g1", node_a="r1", node_b="r2", level=level)
+@pytest.mark.parametrize("isis_level", [1, 2])
+def test_level_is_sent_as_query_parameter(server, sent_params, isis_level):
+    server.get_cspf_path.fn(graph_time="g1", node_a="r1", node_b="r2", isis_level=isis_level)
 
-    assert sent_params["params"]["level"] == level
+    assert sent_params["params"]["isis_level"] == isis_level
 
 
 def test_level_is_omitted_when_not_requested(server, sent_params):
     server.get_cspf_path.fn(graph_time="g1", node_a="r1", node_b="r2")
 
-    assert "level" not in sent_params["params"]
+    assert "isis_level" not in sent_params["params"] and "level" not in sent_params["params"]
