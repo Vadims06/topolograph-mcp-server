@@ -418,6 +418,8 @@ def get_network_events(
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
+    prefix: Annotated[Optional[str], Field(description="Only the events of this network, e.g. 10.0.12.0/30")] = None,
+    node: Annotated[Optional[str], Field(description="Only the events this router reported; node id, display name, Router ID or IS-IS System ID")] = None,
     page: Page = 1,
     per_page: Annotated[int, Field(description="Events per page")] = 50,
 ) -> NetworkEventsResponse:
@@ -425,6 +427,7 @@ def get_network_events(
     Description:
         This tool returns networks events: network up/down and network cost change events.
         Use this tool only to get details about networks events.
+        Asked about one network, pass prefix: the answer then holds its events only.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true).
         Manually uploaded or YAML graphs are not monitored and have no events;
         first call get_all_graphs(is_monitored=true, latest_only=true) to pick a
@@ -451,6 +454,10 @@ def get_network_events(
             params["start_time"] = start_time
         if end_time:
             params["end_time"] = end_time
+    if prefix:
+        params["prefix"] = prefix
+    if node:
+        params["node"] = node
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
     raise_for_status_with_context(resp, graph_time)
@@ -466,6 +473,7 @@ def get_adjacency_events(
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
+    node: Annotated[Optional[List[str]], Field(min_length=1, max_length=2, description="One router: only the events it reported or is an end of. Two routers: only the events of the links between them. Node id, display name, Router ID or IS-IS System ID")] = None,
     page: Page = 1,
     per_page: Annotated[int, Field(description="Events per page")] = 50,
 ) -> AdjacencyEventsResponse:
@@ -473,6 +481,7 @@ def get_adjacency_events(
     Description:
         This tool returns links/adjacencies events including nodes/hosts up/down events, as one paged list.
         Use this tool only to get details about nodes/hosts events.
+        Asked about one link, pass its two routers in node; about one router, pass that router.
         SRv6 locator and End.X changes are also returned here.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true).
         Manually uploaded or YAML graphs are not monitored and have no events;
@@ -507,6 +516,8 @@ def get_adjacency_events(
             params["start_time"] = start_time
         if end_time:
             params["end_time"] = end_time
+    if node:
+        params["node"] = node
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
     raise_for_status_with_context(resp, graph_time)
@@ -533,8 +544,8 @@ def get_events_summary(
         SR, SRv6 and router flags are in the events of get_adjacency_events.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true);
         first call get_all_graphs(is_monitored=true, latest_only=true).
-        To read the events of an item, call get_adjacency_events and get_network_events with that item's
-        start_time and end_time.
+        To read the events of an item, pass its start_time and end_time to get_adjacency_events with the two
+        routers of the link in node, or to get_network_events with the prefix.
 
     Output fields:
         EventsSummaryResponse: A dictionary with keys:

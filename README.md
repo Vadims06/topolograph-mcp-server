@@ -106,8 +106,8 @@ npx skills add Vadims06/topolograph-mcp-server --skill topolograph
 - `get_graph_by_time`: Fetch specific graph by time
 - `get_network_by_graph_time`: Query network information; `filter_type` (all, backuped_only, non_backuped_only) lists networks by backup status; optional `at` gives the state at a moment
 - `get_graph_status`: Check graph health and connectivity
-- `get_network_events`: One page of network up/down and cost-change events, oldest first
-- `get_adjacency_events`: One page of link up/down, cost, TE, SRv6 and SR events, oldest first (the kind is `event_name`, the state `event_status`)
+- `get_network_events`: One page of network up/down and cost-change events, oldest first; `prefix` keeps one network, `node` the router that reported them
+- `get_adjacency_events`: One page of link up/down, cost, TE, SRv6 and SR events, oldest first (the kind is `event_name`, the state `event_status`); `node` keeps one router, or the links between two
 - `get_events_summary`: what changed in a window, per link or prefix: how often, between which times, the longest calm
 - `get_nodes`: Query diagram nodes (filter by role flags: ABR/ASBR, IS-IS overload/attached; optional `at`); `protocol="bgp"` with `vni`, `vrf` or `rt` lists the leaves (VTEPs) that carry that VNI, VRF or route target
 - `get_edges`: Query diagram edges (`include=["lsp_left_bw", "lsps", "is_te_link", "edge_key"]` for MPLS TE fields; `is_te_link=true|false` keeps only TE links or only the rest; optional `at`)
