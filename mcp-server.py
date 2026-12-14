@@ -496,6 +496,8 @@ def get_adjacency_events(
               and the LAN neighbor router as a node when the link does not name it), sr_capability,
               prefix_sid and adj_sid. Changed events include attribute/old_value/new_value, and non-down events include item.
               old_cost is null for an adjacency that came up, new_cost for one that went down.
+              A temetric event read from history has te_changes: {attribute, before, after} against the link's
+              previous TE state; after null means the link no longer advertises that attribute.
               In every event event_detected_by is the router that reported it, a node
               {type: node, node_id, display_name, systemid, router_id}; event_object is what changed: the link
               {type: link, edge_key, src, dst, local_ip_address, remote_ip_address, cost} for adjacency, metric, temetric,
@@ -678,7 +680,8 @@ def get_edges(
         Attribute filters use exact match or range operators:
           weight=10, temetric__gt=100, unreserved_bw_0__lt=1000000000
         TE attributes (when present): temetric, admin_group, max_link_bw,
-          max_rsrv_link_bw, unreserved_bw_0..7
+          max_rsrv_link_bw, unreserved_bw_0..7, srlg (list of SRLG ids).
+          admin_group is a 32-bit mask written 0x and eight hex digits, e.g. 0x00000001 for group 0
         IS-IS: isis_level=1 or isis_level=2 (also matches a link in both levels)
         User-defined attributes (e.g. isp_provider=verizon) are also supported.
 
