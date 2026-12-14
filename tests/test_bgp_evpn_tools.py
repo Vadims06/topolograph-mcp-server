@@ -66,6 +66,13 @@ def test_get_route_events_passes_its_filters(server, sent_params):
     }
 
 
+def test_get_bgp_events_asks_for_a_page_of_events(server, sent_params):
+    server.get_bgp_events.fn(bgp_graph_time="b1", last_minutes=15, event_name="peer", page=2, per_page=20)
+
+    assert sent_params["url"] == f"{server.API_BASE}/bgp-graph/b1/events"
+    assert sent_params["params"] == {"page": 2, "per_page": 20, "last_minutes": 15, "event_name": "peer"}
+
+
 def test_get_nodes_passes_vni_vrf_rt(server, sent_params):
     server.get_nodes.fn(graph_time="g1", protocol="bgp", vni=1010, vrf="tenant1", rt="65000:1")
 
@@ -137,14 +144,17 @@ def test_get_network_by_graph_time_sends_at_to_the_networks_path(server, sent_pa
 
 @pytest.mark.parametrize("lookup", [
     {"network_w_digit_mask": "10.0.0.0/24"}, {"ip_address": "10.0.0.5"}, {"node_id": "r1"}])
-def test_at_is_refused_with_a_network_lookup(server, sent_params, lookup):
-    with pytest.raises(ValueError):
-        server.get_network_by_graph_time.fn(graph_time="g1", at=AT, **lookup)
+def test_a_network_lookup_sends_at_to_the_network_path(server, sent_params, lookup):
+    server.get_network_by_graph_time.fn(graph_time="g1", at=AT, **lookup)
+
+    assert sent_params["url"] == f"{server.API_BASE}/network/g1"
+    assert sent_params["params"] == {**lookup, "at": AT}
 
 @pytest.mark.parametrize("route", [
-    {"prefix": "100.14.210.0/24", "nexthop": "123.14.14.14", "as_path": ["65000", "65001"], "local_pref": 100, "med": 0,
+    {"prefix": "100.14.210.0/24", "nexthop": {"type": "node", "node_id": "123.14.14.14", "display_name": "123.14.14.14", "systemid": None, "router_id": "123.14.14.14"},
+     "nexthop_address": "123.14.14.14", "as_path": ["65000", "65001"], "local_pref": 100, "med": 0,
      "peer_ip": "123.14.14.14", "path_id": 0, "origin": "igp"},
-    {"prefix": "10.0.0.0/8", "nexthop": None, "as_path": [], "local_pref": None, "med": None,
+    {"prefix": "10.0.0.0/8", "nexthop": None, "nexthop_address": "192.0.2.9", "as_path": [], "local_pref": None, "med": None,
      "peer_ip": None, "path_id": None, "origin": None},
 ])
 def test_bgp_routes_response_accepts_api_route_shapes(route):
@@ -155,6 +165,5 @@ def test_bgp_routes_response_accepts_api_route_shapes(route):
     page = {
         "items": [route],
         "pagination": {"page": 1, "per_page": 50, "total": 1, "total_pages": 1},
-        "sortable_columns": ["prefix"],
     }
     TypeAdapter(schemas.BgpRoutesResponse).validate_python(page)

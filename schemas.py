@@ -1,22 +1,45 @@
 # schemas.py
-from typing import Optional, TypedDict, List, Union
+from typing import Literal, Optional, TypedDict, List, Union
 from typing_extensions import NotRequired
 
 
+class Node(TypedDict):
+    type: str  # "node"
+    node_id: str  # the router's key in the graph (the identifier as recorded for a router the graph no longer has); an IS-IS router without a TE Router ID has a minted 127.0.0.x key
+    display_name: str  # not an identifier
+    systemid: Optional[str]  # IS-IS System ID, null for OSPF and BGP-only routers
+    router_id: Optional[str]  # the Router ID; null when the graph holds only a minted key
+
+
+class Network(TypedDict):
+    type: str  # "network"
+    prefix: str
+
+
+class Link(TypedDict):
+    type: str  # "link"
+    edge_key: Optional[str]  # null for a link the graph holds no single edge for
+    src: Node
+    dst: Node
+    local_ip_address: Optional[str]  # the interface address of src
+    remote_ip_address: Optional[str]  # the interface address of dst
+    cost: Optional[int]
+
+
 class NetworkUpDownEvent(TypedDict):
-    event_detected_by: str
+    event_detected_by: Node
     graph_time: str
     timestamp: str
     watcher_time: str
     event_status: str
     watcher_name: str
-    level_number: NotRequired[Union[int, str]]
+    isis_level: Optional[int]  # 1 or 2; null for OSPF
     event_name: str
-    event_object: str
-    area_num: str
+    event_object: Network
+    area: str
     asn: str
-    new_cost: str
-    old_cost: str
+    new_cost: Optional[int]  # null when the object went down, and for a TE change
+    old_cost: Optional[int]  # null when the object came up, and for a TE change
     protocol: str
     local_ip_address: str
     subnet_type: str
@@ -25,19 +48,19 @@ class NetworkUpDownEvent(TypedDict):
 
 
 class NetworkMetricChangeEvent(TypedDict):
-    event_detected_by: str
+    event_detected_by: Node
     graph_time: str
     timestamp: str
     watcher_time: str
     event_status: str
     watcher_name: str
-    level_number: NotRequired[Union[int, str]]
+    isis_level: Optional[int]  # 1 or 2; null for OSPF
     event_name: str
-    event_object: str
-    area_num: str
+    event_object: Network
+    area: str
     asn: str
-    new_cost: str
-    old_cost: str
+    new_cost: Optional[int]  # null when the object went down, and for a TE change
+    old_cost: Optional[int]  # null when the object came up, and for a TE change
     protocol: str
     local_ip_address: str
     subnet_type: str
@@ -46,66 +69,39 @@ class NetworkMetricChangeEvent(TypedDict):
 
 
 class HostUpDownEvent(TypedDict):
-    event_detected_by: str
+    event_detected_by: Node
     graph_time: str
     timestamp: str
     watcher_time: str
     event_status: str
     watcher_name: str
-    level_number: NotRequired[Union[int, str]]
+    isis_level: Optional[int]  # 1 or 2; null for OSPF
     event_name: str
-    event_object: str
-    area_num: str
+    event_object: Link
+    area: str
     asn: str
-    new_cost: str
-    old_cost: str
+    new_cost: Optional[int]  # null when the object went down, and for a TE change
+    old_cost: Optional[int]  # null when the object came up, and for a TE change
     protocol: str
-    local_ip_address: str
     object_status: str
 
 
 class LinkMetricChangeEvent(TypedDict):
-    event_detected_by: str
+    event_detected_by: Node
     graph_time: str
     timestamp: str
     watcher_time: str
     event_status: str
     watcher_name: str
-    level_number: NotRequired[Union[int, str]]
+    isis_level: Optional[int]  # 1 or 2; null for OSPF
     event_name: str
-    event_object: str
-    area_num: str
+    event_object: Link
+    area: str
     asn: str
-    new_cost: str
-    old_cost: str
+    new_cost: Optional[int]  # null when the object went down, and for a TE change
+    old_cost: Optional[int]  # null when the object came up, and for a TE change
     protocol: str
-    local_ip_address: str
     object_status: str
-
-
-class NetworkEventsResponse(TypedDict):
-    network_up_down_events: List[NetworkUpDownEvent]
-    network_cost_change_events: List[NetworkMetricChangeEvent]
-
-
-class AdjacencyEventsResponse(TypedDict):
-    all_host_up_down_events: List[HostUpDownEvent]
-    single_host_up_events: List[HostUpDownEvent]
-    single_host_down_events: List[HostUpDownEvent]
-    adjacency_cost_change_events: List[LinkMetricChangeEvent]
-    srv6_events: NotRequired[List[dict]]
-
-
-class TimelineWave(TypedDict):
-    wave_number: int
-    start_ts: str  # ISO 8601, e.g. 2025-05-10T17:08:17.707000Z
-    end_ts: str    # ISO 8601, e.g. 2025-05-10T17:08:17.707000Z
-    duration_sec: float
-    event_count: int
-    distinct_devices: int
-    trigger_device: str
-    pattern: str  # "outage" | "flap" | "up"
-    converged: bool
 
 
 class Pagination(TypedDict):
@@ -115,40 +111,51 @@ class Pagination(TypedDict):
     total_pages: int
 
 
-class EventsTimelineResponse(TypedDict):
-    graph_time: str
-    watcher_name: Optional[str]
-    gap_multiplier: float
-    median_gap_sec: float
-    waves: List[TimelineWave]
+class NetworkEventsResponse(TypedDict):
+    items: List[Union[NetworkUpDownEvent, NetworkMetricChangeEvent]]  # oldest first; the kind is event_name, the state event_status
     pagination: Pagination
 
 
-class ShortestPathResponse(TypedDict):
-    spt_path_nodes_name_as_ll_in_ll: List[List[str]]
-    cost: int
-    unbackup_paths_nodes_name_as_ll_in_ll: List[List[str]]
+class SrEvent(TypedDict):
+    """An SRv6 or SR-MPLS change; the other fields depend on the kind."""
+    event_name: Literal["srv6_locator", "srv6_end_x", "sr_capability", "prefix_sid", "adj_sid"]
+    event_detected_by: Node
+    event_object: Union[Link, Network, Node]
 
 
-class CspfPathResponse(TypedDict):
-    path: List[str]
-    cost: Optional[int]
-    reason: str
+class AdjacencyEventsResponse(TypedDict):
+    items: List[Union[HostUpDownEvent, LinkMetricChangeEvent, SrEvent]]  # link, TE, SRv6 and SR events; oldest first
+    pagination: Pagination
+
+
+class EventsSummaryItem(TypedDict):
+    event_object: Union[Link, Network]
+    event_status: str  # "up" | "down" | "changed", at the end of the window
+    count: int
+    start_time: str  # ISO 8601, the first change in the window
+    end_time: str  # ISO 8601, the last change in the window
+    longest_calm_sec: Optional[int]  # None when count is below 2
+
+
+class EventsSummaryResponse(TypedDict):
+    graph_time: str
+    watcher_name: Optional[str]
+    items: List[EventsSummaryItem]
+    pagination: Pagination
 
 
 # functional form: "from" is a Python keyword
-AffectedLink = TypedDict("AffectedLink", {"edge_key": str, "from": str, "to": str, "value": int})
-
-
-class AffectedLinks(TypedDict):
-    sptPathsIncreasedInPercent: List[AffectedLink]
-    sptPathsDecreasedInPercent: List[AffectedLink]
-
-
-class NetworkReactionResponse(TypedDict):
-    isGraphStillConnected: bool
-    affectedLinks: AffectedLinks
-    disjointedNodes: List[List[str]]
+CspfPathResponse = TypedDict("CspfPathResponse", {
+    "from": NotRequired[Node],
+    "requested_from": NotRequired[str],  # the source as sent, when the graph has no such router
+    "to": NotRequired[Node],
+    "requested": NotRequired[str],  # the target as sent, when the graph has no such router
+    "cost": Optional[int],
+    "paths": List[dict],  # {cost, nodes, links}
+    "reason": str,
+    "reason_code": NotRequired[Optional[str]],
+    "binding_constraints": NotRequired[Optional[List]],
+})
 
 
 class Graph(TypedDict):
@@ -156,7 +163,7 @@ class Graph(TypedDict):
     timestamp: str
     hosts: dict
     networks: dict
-    areas: List[Union[int, str]]
+    areas: List[str]  # OSPF "0.0.0.0", IS-IS "49.0001"
     watcher_name: NotRequired[Optional[str]]
     protocols: List[str]  # this graph's IGP, plus bgp when a BGP epoch is bound
     is_from_watcher: bool  # whether from watcher
@@ -169,8 +176,7 @@ class BgpGraph(TypedDict):
     sessions: NotRequired[list]
 
 
-class BgpNode(TypedDict):
-    name: str
+class BgpNode(Node):
     asn: NotRequired[Union[int, str]]
     role: NotRequired[str]  # speaker, peer
     device_role: NotRequired[str]
@@ -179,14 +185,12 @@ class BgpNode(TypedDict):
     rib_view: NotRequired[Optional[str]]
     can_build_path: NotRequired[bool]
     assumptions: NotRequired[List[str]]  # import_not_observed, reflection_assumed
-    observed_by: NotRequired[List[str]]
+    observed_by: NotRequired[List[Node]]
 
 
 class BgpSession(TypedDict):
-    source: str
-    target: str
-    source_router_id: NotRequired[str]
-    target_router_id: NotRequired[str]
+    src: Node
+    dst: Node
     local_ip: NotRequired[str]
     peer_ip: NotRequired[str]
     asn: NotRequired[Union[int, str]]
@@ -203,9 +207,10 @@ class BgpRoute(TypedDict):
     safi: NotRequired[int]
     rd: NotRequired[Optional[str]]
     vrf: NotRequired[Optional[str]]
-    nexthop: NotRequired[Optional[str]]
+    nexthop: NotRequired[Optional[Node]]  # the router that holds nexthop_address in a session of the same BGP graph, else null
+    nexthop_address: NotRequired[Optional[str]]
     labels: NotRequired[List[int]]
-    bmp_source: NotRequired[List[str]]
+    bmp_source: NotRequired[List[Node]]
     bmp_ribs: NotRequired[List[str]]
     peer_ip: NotRequired[Optional[str]]
     path_id: NotRequired[Optional[int]]
@@ -214,7 +219,7 @@ class BgpRoute(TypedDict):
     local_pref: NotRequired[Optional[int]]
     med: NotRequired[Optional[int]]
     origin: NotRequired[Optional[str]]
-    originator_id: NotRequired[Optional[str]]
+    originator: NotRequired[Optional[Node]]
     cluster_list: NotRequired[List[str]]
     communities: NotRequired[List[str]]
     large_communities: NotRequired[List[str]]
@@ -237,7 +242,7 @@ class BgpRouteDiffRow(TypedDict):
 class BgpBinding(TypedDict):
     bgp_graph_time: str
     igp_graph_time: str
-    matched_rids: List[str]
+    matched_nodes: List[Node]
     source_coverage: float
     state: str  # bound, partial, needs_mapping
 
@@ -250,7 +255,7 @@ class VrfAddressFamily(TypedDict):
 
 
 class Vrf(TypedDict):
-    router_id: str
+    node: Node
     rd: str
     name: str
     observed_at: str
@@ -279,7 +284,6 @@ class BgpSessionsResponse(TypedDict):
 class BgpRoutesResponse(TypedDict):
     items: List[BgpRoute]
     pagination: Pagination
-    sortable_columns: List[str]
 
 
 class BgpRouteCompareResponse(TypedDict):
