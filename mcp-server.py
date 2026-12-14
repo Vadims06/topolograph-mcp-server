@@ -418,8 +418,8 @@ def get_network_events(
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
-    prefix: Annotated[Optional[str], Field(description="Only the events of this network, e.g. 10.0.12.0/30")] = None,
-    node: Annotated[Optional[str], Field(description="Only the events this router reported; node id, display name, Router ID or IS-IS System ID")] = None,
+    prefix: Annotated[Optional[str], Field(min_length=1, description="Only the events of this network, e.g. 10.0.12.0/30")] = None,
+    node: Annotated[Optional[str], Field(min_length=1, description="Only the events this router reported; node id, display name, Router ID or IS-IS System ID")] = None,
     page: Page = 1,
     per_page: Annotated[int, Field(description="Events per page")] = 50,
 ) -> NetworkEventsResponse:
@@ -454,9 +454,9 @@ def get_network_events(
             params["start_time"] = start_time
         if end_time:
             params["end_time"] = end_time
-    if prefix:
+    if prefix is not None:
         params["prefix"] = prefix
-    if node:
+    if node is not None:
         params["node"] = node
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
@@ -473,7 +473,7 @@ def get_adjacency_events(
     start_time: StartTime = None,
     end_time: EndTime = None,
     last_minutes: LastMinutes = None,
-    node: Annotated[Optional[List[str]], Field(min_length=1, max_length=2, description="One router: only the events it reported or is an end of. Two routers: only the events of the links between them. Node id, display name, Router ID or IS-IS System ID")] = None,
+    node: Annotated[Optional[List[Annotated[str, Field(min_length=1)]]], Field(min_length=1, max_length=2, description="One router: only the events it reported or is an end of. Two routers: only the events of the links between them. Node id, display name, Router ID or IS-IS System ID")] = None,
     page: Page = 1,
     per_page: Annotated[int, Field(description="Events per page")] = 50,
 ) -> AdjacencyEventsResponse:
@@ -516,7 +516,7 @@ def get_adjacency_events(
             params["start_time"] = start_time
         if end_time:
             params["end_time"] = end_time
-    if node:
+    if node is not None:
         params["node"] = node
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
