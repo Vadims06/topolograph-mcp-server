@@ -129,3 +129,24 @@ def test_adjacency_events_pass_through_one_page_of_events(server, monkeypatch):
 
     assert server.get_adjacency_events.fn(graph_time="g1", page=2, per_page=2) == payload
     assert requested == {"page": 2, "per_page": 2}
+
+
+@pytest.mark.parametrize("tool, filters", [
+    ("get_adjacency_events", {"node": ["R1", "R2"]}),
+    ("get_network_events", {"prefix": "10.0.12.0/30", "node": "R1"}),
+])
+def test_an_events_filter_reaches_the_server_with_the_window(server, monkeypatch, tool, filters):
+    requested = {}
+
+    class EventsResponse:
+        ok = True
+
+        def json(self):
+            return {}
+
+    monkeypatch.setattr(server, "require_watcher_graph", lambda _graph_time: None)
+    monkeypatch.setattr(server.requests, "get", lambda _url, **kwargs: requested.update(kwargs["params"]) or EventsResponse())
+
+    getattr(server, tool).fn(graph_time="g1", start_time="2026-12-14T09:00:00Z", **filters)
+
+    assert requested == {"page": 1, "per_page": 50, "start_time": "2026-12-14T09:00:00Z", **filters}
