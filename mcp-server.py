@@ -885,8 +885,10 @@ def get_shortest_path(
           edge_key values for get_what_if from there. Decide whether a path crosses
           a router by node_id. With with_lsps a tunnel hop is {type: lsp, name, src,
           dst, cost}. On a graph with SRv6 each path also has sid_list {mt_id,
-          minimal, strict, compressed}: SIDs with sid, behavior, kind node/link; a
-          list is null when a SID it needs is not advertised.
+          minimal, strict, compressed}: SIDs are {type: sid, sid, behavior, kind
+          node/link, nodes: [Node]}; compressed has compression (the format used),
+          offered_formats and per address the SID objects it carries; a list is
+          null when a SID it needs is not advertised.
         Several dst_node: dict with from and targets, a list in the order sent of
           {to, cost, paths, links_without_backup}, or {to, error} when unresolved.
         A network or address end: from/to are networks and each path has matched,
