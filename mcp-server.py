@@ -853,6 +853,7 @@ def get_shortest_path(
     at: Annotated[Optional[str], Field(description="ISO 8601 moment; state with watcher events applied up to it")] = None,
     sid_list: Annotated[Optional[Union[str, List[str]]], Field(description="SRv6 SID list to walk from src_node, as one string or a list; SIDs and NEXT-CSID addresses separated by spaces, commas or new lines, 1 to 64 entries. Takes one src_node; no with_lsps")] = None,
     mt_id: MtId = None,
+    compression: Annotated[Optional[Literal["auto", "none", "next", "replace"]], Field(description="SRv6 SID list compression format of a single path or network path; auto keeps every list and then picks the fewest entries, absent means next. The format used is compressed.compression")] = None,
 ) -> dict:
     """
     Calculate the shortest path from one node to one or several destinations.
@@ -938,6 +939,8 @@ def get_shortest_path(
             params["at"] = at
         if mt_id is not None:
             params["mt_id"] = mt_id
+        if compression:
+            params["compression"] = compression
         resp = requests.get(f"{base}/path/network", params=params, headers=get_auth_headers())
         raise_for_status_with_context(resp, graph_time)
         return resp.json()
@@ -950,6 +953,8 @@ def get_shortest_path(
         params["at"] = at
     if mt_id is not None:
         params["mt_id"] = mt_id
+    if compression:
+        params["compression"] = compression
 
     resp = requests.get(url, params=params, headers=get_auth_headers())
     raise_for_status_with_context(resp, graph_time)

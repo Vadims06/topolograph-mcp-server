@@ -123,6 +123,18 @@ def test_get_shortest_path_sends_at_in_the_plain_mode(server, sent_params, dst_n
     assert sent_params["params"] == {"at": AT}
 
 
+@pytest.mark.parametrize("src_node, dst_node, path_tail, expected_params", [
+    ("r1", "r2", "/path/r1/r2", {"compression": "replace"}),
+    ("10.0.0.1/32", "192.168.1.0/24", "/path/network",
+     {"src_ip_or_network": "10.0.0.1/32", "dst_ip_or_network": "192.168.1.0/24", "compression": "replace"}),
+])
+def test_get_shortest_path_sends_compression(server, sent_params, src_node, dst_node, path_tail, expected_params):
+    server.get_shortest_path.fn(graph_time="g1", src_node=src_node, dst_node=dst_node, compression="replace")
+
+    assert sent_params["url"] == f"{server.API_BASE}/graph/g1{path_tail}"
+    assert sent_params["params"] == expected_params
+
+
 @pytest.mark.parametrize("tool, path", [("get_edges", "edges"), ("get_nodes", "nodes")])
 def test_get_edges_and_get_nodes_send_at(server, sent_params, tool, path):
     getattr(server, tool).fn(graph_time="g1", at=AT)
