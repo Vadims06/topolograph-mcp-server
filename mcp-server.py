@@ -888,7 +888,9 @@ def get_shortest_path(
           minimal, strict, compressed}: SIDs are {type: sid, sid, behavior, kind
           node/link, nodes: [Node]}; compressed has compression (the format used),
           offered_formats and per address the SID objects it carries; a list is
-          null when a SID it needs is not advertised.
+          read in the path's mt_id and is null when a SID it needs is not advertised
+          there, e.g. no locators in that topology: pass mt_id of the locators (2 when
+          IPv6 runs as its own topology).
         Several dst_node: dict with from and targets, a list in the order sent of
           {to, cost, paths, links_without_backup}, or {to, error} when unresolved.
         A network or address end: from/to are networks and each path has matched,
