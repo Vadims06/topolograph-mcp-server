@@ -218,8 +218,8 @@ def require_watcher_graph(graph_time: str):
 
 
 # Descriptions shared by several tools, shown in each tool's input schema.
-GraphTime = Annotated[str, Field(description="Graph name with date, hours and host count, e.g. 01Sep2025_12h44m36s_8_hosts; the newest comes from get_all_graphs")]
-GraphTimeOrWatcher = Annotated[str, Field(description="Graph name, or the name of your OSPF/IS-IS watcher (Enterprise) to read its newest snapshot with events up to now; the answer then names that snapshot in graph_time")]
+GraphTime = Annotated[str, Field(description="Graph name with date, hours and host count, e.g. 01Sep2025_12h44m36s_8_hosts, or the slug, which stays the same when the graph is refreshed or renamed; get_all_graphs lists both, the newest graph included")]
+GraphTimeOrWatcher = Annotated[str, Field(description="Graph name or slug, or the name of your OSPF/IS-IS watcher (Enterprise) to read its newest snapshot with events up to now; the answer then names that snapshot in graph_time")]
 BgpGraphTime = Annotated[str, Field(description="The BGP graph epoch to query (see list_bgp_graphs)")]
 Page = Annotated[int, Field(description="Page number, 1-indexed")]
 PerPage = Annotated[int, Field(description="Items per page")]
@@ -258,7 +258,7 @@ def get_all_graphs(
     protocol: Annotated[Optional[str], Field(description="Filter graphs by protocol (ospf, ospfv3, isis, yaml)")] = None,
     area: Annotated[Optional[str], Field(description="Filter graphs by area, in any spelling: \"0\", \"0.0.0.0\", \"49.0001\"")] = None,
     is_monitored: Annotated[Optional[bool], Field(description="true = only watcher-received graphs, false = only manually uploaded")] = None,
-    name: Annotated[Optional[str], Field(description="Case-insensitive substring over graph_time or watcher_name, e.g. \"before_maintenance\"")] = None,
+    name: Annotated[Optional[str], Field(description="Case-insensitive substring over graph_time, watcher_name or the name the user gave the graph, e.g. \"before_maintenance\"")] = None,
     latest_only: Annotated[bool, Field(description="Return only the single newest graph among those matching the filters")] = False,
     page: Page = 1,
     per_page: PerPage = 50,
@@ -275,7 +275,8 @@ def get_all_graphs(
 
     Output fields:
         dict with keys:
-            items: list of graphs, each with is_from_watcher and is_live flags
+            items: list of graphs, each with is_from_watcher and is_live flags,
+                name (what the user calls the graph) and slug (names it in the other tools)
             pagination: page, per_page, total, total_pages
 
     Equivalent to GET /graph with query parameters.
