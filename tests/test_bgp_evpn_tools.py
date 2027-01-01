@@ -140,7 +140,7 @@ def test_get_edges_and_get_nodes_send_at(server, sent_params, tool, path):
     getattr(server, tool).fn(graph_time="g1", at=AT)
 
     assert sent_params["url"] == f"{server.API_BASE}/graph/g1/{path}"
-    assert sent_params["params"] == {"page": 1, "per_page": 50, "at": AT}
+    assert sent_params["params"]["at"] == AT
 
 
 @pytest.mark.parametrize("kwargs, params", [

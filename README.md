@@ -110,10 +110,10 @@ npx skills add Vadims06/topolograph-mcp-server --skill topolograph
 - `get_adjacency_events`: One page of link up/down, cost, TE, SRv6 and SR events, oldest first (the kind is `event_name`, the state `event_status`); `node` keeps one router, or the links between two
 - `get_events_summary`: what changed in a window, per link or prefix: how often, between which times, the longest calm
 - `get_nodes`: Query diagram nodes (filter by role flags: ABR/ASBR, IS-IS overload/attached; optional `at`); `protocol="bgp"` with `vni`, `vrf` or `rt` lists the leaves (VTEPs) that carry that VNI, VRF or route target
-- `get_edges`: Query diagram edges (`include=["lsp_left_bw", "lsps", "is_te_link", "edge_key"]` for MPLS TE fields; `is_te_link=true|false` keeps only TE links or only the rest; optional `at`)
+- `get_edges`: Query diagram edges (`include=["lsp_left_bw", "lsps", "is_te_link", "edge_key"]` for MPLS TE fields; `is_te_link=true|false` keeps only TE links or only the rest; `admin_include_all` finds links by admin group; optional `at`)
 - `get_lsps`: List/inspect MPLS TE LSP tunnels (filters: `status`, `via_node`, `via_edge`, `via_edge_key`)
 - `get_shortest_path`: Calculate the shortest path between two nodes (`with_lsps=true` to account for autoroute-enabled MPLS-TE tunnels); `dst_node` may be a list of targets, such as every VTEP of a VNI, answered from one SPF; `src_node` or `dst_node` with a "/" is an IP or network (a host is `x.x.x.x/32`); `sid_list` walks an SRv6 SID list from `src_node` (to `dst_node` when given) and says where it stops and why; optional `at` uses the graph state at that moment; optional `compression` (`auto`, `none`, `next`, `replace`) picks the SRv6 SID list format of a single path
-- `get_what_if`: Predict the whole-network reaction to failed routers, failed links, directed link-cost changes, or a combination; with `src_node` and `dst_node` also the paths before and after; use `edge_key` values from `get_edges`; simulation only
+- `get_what_if`: Predict the whole-network reaction to failed routers, failed links, directed link-cost changes, or a combination; with `src_node` and `dst_node` also the paths before and after; one entry per IS-IS topology; use `edge_key` values from `get_edges`; simulation only
 - `get_cspf_path`: Constrained-shortest-path (CSPF) feasibility check between two nodes; never mutates the graph; optional `isis_level` (1 or 2) restricts an IS-IS path to one level
 - `get_graph_analysis`: Whole-graph reports (`kind`: central-nodes, most-loaded, single-point-of-failure, fault-tolerant, heatmap, unsym-paths, unidir-edges, backup-paths-in-ecmp, duplicated-terminated-networks, network-score); optional `at`
 - `get_path_tree`: The shortest-path tree from (`direction="out"`) or to (`"in"`) one node
@@ -158,8 +158,8 @@ backed by a server-side guard that also rejects direct calls to them in read-onl
 ## Summary (`get_events_summary`)
 
 `get_events_summary` lists what changed in a window, one item per link or
-prefix: `count` (a break told by both routers counts once), `start_time` and
-`end_time` of its first and last change, and `longest_calm_sec`. Objects that are
+prefix: `down_count`, `up_count` and `change_count` (a break told by both routers
+counts once), `start_time` and `end_time` of its first and last change, and `longest_calm_sec`. Objects that are
 down now come first. An item's `start_time` and `end_time` read its events from
 `get_adjacency_events` and `get_network_events`.
 

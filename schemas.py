@@ -131,10 +131,12 @@ class AdjacencyEventsResponse(TypedDict):
 class EventsSummaryItem(TypedDict):
     event_object: Union[Link, Network]
     event_status: str  # "up" | "down" | "changed", at the end of the window
-    count: int
+    down_count: int
+    up_count: int
+    change_count: int
     start_time: str  # ISO 8601, the first change in the window
     end_time: str  # ISO 8601, the last change in the window
-    longest_calm_sec: Optional[int]  # None when count is below 2
+    longest_calm_sec: Optional[int]  # None when it went down, only came up or changed fewer than twice
 
 
 class EventsSummaryResponse(TypedDict):

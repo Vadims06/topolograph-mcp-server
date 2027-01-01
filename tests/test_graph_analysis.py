@@ -31,6 +31,8 @@ import pytest
     ("get_shortest_path", ("g1", "R1", None, False, None, "fc00:0:6::"), "post",
      "/graph/g1/srv6-path", {"json": {"head": "R1", "sid_list": "fc00:0:6::"}, "params": {}}),
     ("get_path_tree", ("g1", "R1", "in"), "get", "/graph/g1/path/R1", {"params": {"direction": "in"}}),
+    ("get_nodes", ("g1",), "get", "/graph/g1/nodes", {"params": {"page": 1, "per_page": 50, "include": "neighbors"}}),
+    ("get_nodes", ("g1", "bgp"), "get", "/graph/g1/nodes", {"params": {"page": 1, "per_page": 50, "protocol": "bgp"}}),
     ("resolve_route", ("g1", "R1", "0.0.0.0/0", None, None, None, "loc_rib", True), "post",
      "/graph/g1/route-resolution/R1",
      {"json": {"destination": "0.0.0.0/0", "evidence": "loc_rib", "with_lsps": True}}),
@@ -47,6 +49,15 @@ def test_an_analysis_tool_calls_its_public_path(server, stub_response, monkeypat
     getattr(server, tool).fn(*args)
 
     assert sent == {"url": "http://topolograph.test/api" + url, **expected}
+
+
+def test_links_are_asked_for_by_their_admin_groups(server, stub_response, monkeypatch):
+    sent = {}
+    monkeypatch.setattr(server.requests, "get", lambda url, **kwargs: sent.update(kwargs["params"]) or stub_response)
+    monkeypatch.setattr(server, "get_auth_headers", lambda: {})
+    server.get_edges.fn("g1", admin_include_all=["4", "5"])
+
+    assert sent["admin_include_all"] == "4,5"
 
 
 @pytest.mark.parametrize("kwargs, expected", [
