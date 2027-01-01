@@ -259,7 +259,7 @@ def get_all_graphs(
     area: Annotated[Optional[str], Field(description="Filter graphs by area, in any spelling: \"0\", \"0.0.0.0\", \"49.0001\"")] = None,
     is_monitored: Annotated[Optional[bool], Field(description="true = only watcher-received graphs, false = only manually uploaded")] = None,
     name: Annotated[Optional[str], Field(description="Case-insensitive substring over graph_time, watcher_name or the name the user gave the graph, e.g. \"before_maintenance\"")] = None,
-    latest_only: Annotated[bool, Field(description="Return only the single newest graph among those matching the filters")] = False,
+    latest_only: Annotated[bool, Field(description="Return only the newest graph of each network among those matching the filters: one per watcher, and for uploads one per set of routers")] = False,
     page: Page = 1,
     per_page: PerPage = 50,
 ) -> dict:
@@ -267,6 +267,9 @@ def get_all_graphs(
     Description:
         This tool retrieves available graphs from the Topolograph API with optional
         filtering. This tool is a first step for all analysis.
+        One account often holds several networks (an OSPF and an IS-IS one, several sites):
+        latest_only=true answers one graph for each. An uploaded graph that lacks an area of an
+        older one does not replace it, so both are listed.
         Each graph reports two monitoring flags:
           - is_from_watcher: the graph was received from a watcher (vs manually uploaded).
             Only such graphs have events; filter with is_monitored=true when answering
@@ -431,8 +434,8 @@ def get_network_events(
         Asked about one network, pass prefix: the answer then holds its events only.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true).
         Manually uploaded or YAML graphs are not monitored and have no events;
-        first call get_all_graphs(is_monitored=true, latest_only=true) to pick a
-        monitored graph_time.
+        first call get_all_graphs(is_monitored=true, latest_only=true): it answers
+        one graph per network, and a question that names no graph is about each of them.
 
     Output fields:
         NetworkEventsResponse: A dictionary with keys:
@@ -486,8 +489,8 @@ def get_adjacency_events(
         SRv6 locator and End.X changes are also returned here.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true).
         Manually uploaded or YAML graphs are not monitored and have no events;
-        first call get_all_graphs(is_monitored=true, latest_only=true) to pick a
-        monitored graph_time.
+        first call get_all_graphs(is_monitored=true, latest_only=true): it answers
+        one graph per network, and a question that names no graph is about each of them.
 
     Output fields:
         AdjacencyEventsResponse: A dictionary with keys:
@@ -546,7 +549,8 @@ def get_events_summary(
         It reads adjacency up/down, IGP cost changes of links, prefix up/down and prefix cost changes; TE attributes,
         SR, SRv6 and router flags are in the events of get_adjacency_events.
         Events exist ONLY for watcher-monitored graphs (is_monitored=true);
-        first call get_all_graphs(is_monitored=true, latest_only=true).
+        first call get_all_graphs(is_monitored=true, latest_only=true): it answers
+        one graph per network, and a question that names no graph is about each of them.
         To read the events of an item, pass its start_time and end_time to get_adjacency_events with the two
         routers of the link in node, or to get_network_events with the prefix.
 
@@ -555,10 +559,10 @@ def get_events_summary(
             - graph_time, watcher_name
             - items: the objects that are down now first, then the most changed. Each has event_object (a link or
               a prefix), event_status (the state at the end of the window, "up" or "down"; a link is down until both its
-              routers tell it is back, a prefix is up while any router advertises it; "changed" for a cost), count (how often it went down, or came up if it only came up; for a cost, how often it changed;
-              a break told by both routers counts once), start_time and end_time (its first and last change in the
+              routers tell it is back, a prefix is up while any router advertises it; "changed" for a cost), down_count, up_count and change_count (how often it went down, came up and changed its cost;
+              a break told by both routers counts once; a down_count of 1 or more means it went down in the window, also when event_status is up now; 0 means it only appeared), start_time and end_time (its first and last change in the
               window) and longest_calm_sec (whole seconds from a recovery to the next down, for a cost between two
-              changes; null when count is below 2)
+              changes; null when it went down, only came up or changed fewer than twice)
             - pagination: page, per_page, total, total_pages
 
     Equivalent to GET /events/{graph_time}/summary.
@@ -607,9 +611,8 @@ def get_nodes(
         Returns structured node data including hostname, system ID, network count,
         areas, IS-IS flag, and node_attributes (role flags). Supports pre-filtering by
         protocol, watcher origin, area, and node role flag before returning results.
-        Note: 'network count' is the number of prefixes/networks on a node, NOT its
-        neighbor/adjacency count. To count neighbors per router, use get_edges and
-        count edges per src_node; do not derive neighbor counts from this tool.
+        neighbors_count is the number of adjacent routers, parallel links to one
+        router counted once; networks_count is the number of prefixes on a node.
         protocol="bgp" answers "which leaves carry VNI/VRF X" (vni/vrf/rt) and
         "which routers are BGP speakers" -- rows then carry can_build_path
         instead of the IGP node fields above.
@@ -617,7 +620,7 @@ def get_nodes(
     Output fields:
         dict with keys:
             items: list of node objects {type: node, node_id, display_name, systemid, router_id} with
-                   hostname, systemid, networks_count, areas, is_isis,
+                   hostname, systemid, neighbors_count, networks_count, areas, is_isis,
                    node_attributes (role flags: {"abr":1,"asbr":0,"maxmetric":0} for OSPF, {"overload":1,"attached":0} for IS-IS)
                    srv6_locators (IS-IS SRv6 only, absent when none: per level number, locators with prefix, mt_id, algorithm, metric and
                    end_sids, each with sid and behavior, the RFC 8986 code point, e.g. 1 End, 5 End.X, 18 End.DT6, 19 End.DT4, 20 End.DT46)
@@ -643,6 +646,8 @@ def get_nodes(
             params[name] = value
     if at:
         params["at"] = at
+    if protocol != "bgp":
+        params["include"] = "neighbors"
 
     resp = requests.get(url, headers=get_auth_headers(), params=params)
     raise_for_status_with_context(resp, graph_time)
@@ -665,6 +670,7 @@ def get_edges(
     page: Page = 1,
     per_page: PerPage = 50,
     is_te_link: Annotated[Optional[bool], Field(description="true keeps only TE links, false only links that are not; any other type is rejected with HTTP 400")] = None,
+    admin_include_all: Annotated[Optional[List[str]], Field(description="Admin groups (affinity, colour) a link must carry, all of them: on an IS-IS or OSPF graph bit numbers, e.g. [\"5\"] finds every link with bit 5 set; on a YAML diagram affinity names")] = None,
     at: At = None,
 ) -> dict:
     """
@@ -674,15 +680,15 @@ def get_edges(
         Returns a paginated list of edges. Supports graph-level pre-filters (protocol,
         watcher, area) and per-edge attribute filters. Useful for queries like
         "all IS-IS L1 edges" or "edges with max_rsrv_link_bw < 10Gbps".
-        Edges are the source of neighbor/adjacency data: to find a router's neighbor
-        count, fetch edges and count those with that router as src_node. Results are
-        paginated; read all pages (see pagination.total_pages) before counting.
+        Each link is listed once per direction. How many neighbors a router has is
+        neighbors_count of get_nodes. Results are paginated; read all pages (see
+        pagination.total_pages) before counting.
 
         Attribute filters use exact match or range operators:
           weight=10, temetric__gt=100, unreserved_bw_0__lt=1000000000
-        TE attributes (when present): temetric, admin_group, max_link_bw,
+        TE attributes (when present): temetric, max_link_bw,
           max_rsrv_link_bw, unreserved_bw_0..7, srlg (list of SRLG ids).
-          admin_group is a 32-bit mask written 0x and eight hex digits, e.g. 0x00000001 for group 0
+          Links of an admin group are found with admin_include_all.
         IS-IS: isis_level=1 or isis_level=2 (also matches a link in both levels)
         User-defined attributes (e.g. isp_provider=verizon) are also supported.
 
@@ -694,6 +700,9 @@ def get_edges(
                    srv6_end_x (IS-IS SRv6 only, absent when the link has none): End.X SIDs of the link, each with sid, behavior,
                    neighbor (the LAN neighbor router as a node, null for point-to-point), mt_id and isis_level
                    isis_levels (IS-IS only: the levels the link is in, [1, 2] for both, null outside IS-IS)
+                   admin_groups: the admin groups of the link, e.g. ["4", "5"]; absent when it advertises none
+                   mt_metrics (IS-IS multi-topology only): metric per topology, 0 is the standard one (IPv4), 2 is IPv6. A link with
+                   no key 0 carries no IPv4 traffic, and its cost is the metric of the topology it is in. Absent: topology 0 only
             pagination: page, per_page, total, total_pages
 
     Equivalent to GET /graph/{graph_time}/edges.
@@ -714,6 +723,8 @@ def get_edges(
         params["include"] = ",".join(include)
     if is_te_link is not None:
         params["is_te_link"] = str(is_te_link).lower()
+    if admin_include_all:
+        params["admin_include_all"] = ",".join(admin_include_all)
     if at:
         params["at"] = at
     if edge_query_params:
@@ -987,9 +998,9 @@ def get_what_if(
     src_node: Annotated[Optional[str], Field(description="Router ID or hostname a path starts at; with dst_node the answer adds that path before and after the change")] = None,
     dst_node: Annotated[Optional[str], Field(description="Router ID, hostname, prefix or address (e.g. 0.0.0.0/0) the path goes to; for a prefix the path ends at the router the route leaves through")] = None,
     change: Annotated[str, Field(description="increase lists the links that gain shortest paths, decrease the links that lose them")] = "increase",
-    page: Annotated[int, Field(description="Page of result.links, from 1")] = 1,
+    page: Annotated[int, Field(description="Page of the links of each topology, from 1")] = 1,
     per_page: Annotated[int, Field(description="Links per page; the biggest changes come first")] = 50,
-    mt_id: MtId = None,
+    mt_id: Annotated[Optional[int], Field(ge=0, le=4095, description="IS-IS topology to answer for, 0 IPv4 or 2 IPv6; omit it to get every topology of the graph, which is right unless the user names one")] = None,
 ) -> dict:
     """
     Predict how the network and one path react to topology or link-cost changes.
@@ -1004,6 +1015,10 @@ def get_what_if(
         both keys; one direction only for "from A to B". Parallel links have
         different keys. Add src_node and dst_node when the question is about
         one path, e.g. "where will the default route of R1 leave if ...".
+        Which paths get longer is told by path costs, not by the links that carry
+        more paths: when a link fails or its cost grows, pass its two routers as
+        src_node and dst_node; the cost of their path before and after is what every
+        path that used the link gains at most.
         This is a simulation only and does not mutate the graph.
 
     Output fields:
@@ -1011,21 +1026,25 @@ def get_what_if(
         with "type": node {node_id, display_name, systemid, router_id}, link {edge_key,
         src node, dst node, local_ip_address, remote_ip_address, cost},
         network {prefix}.
-            - result.connected; result.subgraphs: the routers of each piece the
-              network falls into, largest first, empty while it stays connected
-            - result.links: links of the chosen change plus paths_before and
+        result.topologies answers the same failure for every IS-IS topology on its
+        own: report each, as the network can split for IPv4 and stay whole for IPv6.
+        OSPF and IS-IS without multi-topology have one. Each has
+            - mt_id: 0 the standard topology (IPv4), 2 IPv6
+            - connected; subgraphs: the routers of each piece this topology falls
+              into, largest first, empty while it stays connected
+            - links: links of the chosen change plus paths_before and
               paths_after (shortest paths between all router pairs through the
               link; a count of paths, not a percentage), biggest change first
-            - result.links_total: {increase: how many links carry more shortest
+            - links_total: {increase: how many links carry more shortest
               paths after the change, decrease: how many carry fewer}; both
               counts come in every answer, whatever change asks for
-            - with src_node and dst_node: result.from (node), result.to (node or
-              network), result.paths_before (the paths now; report them next to
-              paths_after) and result.paths_after, each a list of equal-cost
+            - with src_node and dst_node: paths_before (the paths now; report
+              them next to paths_after) and paths_after, each a list of equal-cost
               paths {cost, nodes, links}; for a network the last node is the
               router the route leaves through, cost the cost to reach it;
               paths_after is empty when the change leaves no path
-            - pagination: page, per_page, total, total_pages of result.links
+        result.from (node) and result.to (node or network) name the two ends.
+        pagination: page, per_page, total, total_pages of the longest links list.
 
     Equivalent to POST /graph/{graph_time}/analyse/what-if.
     """
@@ -1540,6 +1559,12 @@ def resolve_route(
     routing decision -- hands off between static/BGP/IGP/LSP whenever one of
     them overrides the plain SPF path. A destination address no specific
     prefix covers follows the default route (0.0.0.0/0).
+
+    One call covers every source the graph has: static routes, routes of the BGP
+    graph bound to it, IGP prefixes and the default route. status is "delivered", or
+    "no_route" when none of them covers the destination or its router cannot be
+    reached: that is the answer, not an error, and no other tool has to confirm it.
+    warning then names the topology (mt_id) that does advertise it.
 
     Output fields:
         from (node), to (node, or network exactly as asked), rows (routing

@@ -1,7 +1,7 @@
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from schemas import AdjacencyEventsResponse, CspfPathResponse
+from schemas import AdjacencyEventsResponse, CspfPathResponse, EventsSummaryItem
 
 NODE = {"type": "node", "node_id": "10.0.0.1", "display_name": "R1", "systemid": None, "router_id": "10.0.0.1"}
 LINK = {"type": "link", "edge_key": "10.0.0.1|10.0.0.2|ip:10.1.2.1", "src": NODE, "dst": {**NODE, "node_id": "10.0.0.2", "display_name": "R2", "router_id": "10.0.0.2"},
@@ -41,3 +41,16 @@ CSPF_SOURCE = NODE
 ])
 def test_a_cspf_answer_names_the_ends_or_what_was_requested(answer):
     TypeAdapter(CspfPathResponse).validate_python(answer)
+
+
+@pytest.mark.parametrize("counts, is_valid", [
+    ({"down_count": 1, "up_count": 1, "change_count": 0}, True), ({"count": 1}, False)])
+def test_a_summary_item_tells_downs_from_ups(counts, is_valid):
+    item = {"event_object": {"type": "network", "prefix": "10.0.0.0/24"}, "event_status": "up", "start_time": "2027-01-01T10:00:00Z",
+            "end_time": "2027-01-01T10:00:20Z", "longest_calm_sec": None, **counts}
+    adapter = TypeAdapter(EventsSummaryItem)
+    if is_valid:
+        assert adapter.validate_python(item) == item
+        return
+    with pytest.raises(ValidationError):
+        adapter.validate_python(item)
