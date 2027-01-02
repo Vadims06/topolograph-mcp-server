@@ -671,6 +671,11 @@ def get_edges(
     per_page: PerPage = 50,
     is_te_link: Annotated[Optional[bool], Field(description="true keeps only TE links, false only links that are not; any other type is rejected with HTTP 400")] = None,
     admin_include_all: Annotated[Optional[List[str]], Field(description="Admin groups (affinity, colour) a link must carry, all of them: on an IS-IS or OSPF graph bit numbers, e.g. [\"5\"] finds every link with bit 5 set; on a YAML diagram affinity names")] = None,
+    admin_include_any: Annotated[Optional[List[str]], Field(description="Admin groups, a link must carry at least one of them, e.g. [\"4\", \"6\"] for \"group 4 or 6\"")] = None,
+    admin_exclude_any: Annotated[Optional[List[str]], Field(description="Admin groups, a link must carry none of them, e.g. [\"5\"] for \"links without group 5\"; a link without groups passes")] = None,
+    srlg: Annotated[Optional[int], Field(description="SRLG id a link must be in")] = None,
+    srlg_exclude: Annotated[Optional[List[int]], Field(description="SRLG ids a link must be in none of")] = None,
+    mt_id: Annotated[Optional[int], Field(ge=0, le=4095, description="Links of this IS-IS topology: 0 the standard one (IPv4), 2 IPv6")] = None,
     at: At = None,
 ) -> dict:
     """
@@ -687,8 +692,10 @@ def get_edges(
         Attribute filters use exact match or range operators:
           weight=10, temetric__gt=100, unreserved_bw_0__lt=1000000000
         TE attributes (when present): temetric, max_link_bw,
-          max_rsrv_link_bw, unreserved_bw_0..7, srlg (list of SRLG ids).
-          Links of an admin group are found with admin_include_all.
+          max_rsrv_link_bw, unreserved_bw_0..7.
+          Links of an admin group are found with admin_include_all,
+          admin_include_any and admin_exclude_any, which combine; links of an
+          SRLG with srlg and srlg_exclude.
         IS-IS: isis_level=1 or isis_level=2 (also matches a link in both levels)
         User-defined attributes (e.g. isp_provider=verizon) are also supported.
 
@@ -723,8 +730,14 @@ def get_edges(
         params["include"] = ",".join(include)
     if is_te_link is not None:
         params["is_te_link"] = str(is_te_link).lower()
-    if admin_include_all:
-        params["admin_include_all"] = ",".join(admin_include_all)
+    for name, values in (("admin_include_all", admin_include_all), ("admin_include_any", admin_include_any),
+                         ("admin_exclude_any", admin_exclude_any), ("srlg_exclude", srlg_exclude)):
+        if values:
+            params[name] = ",".join(map(str, values))
+    if srlg is not None:
+        params["srlg"] = srlg
+    if mt_id is not None:
+        params["mt_id"] = mt_id
     if at:
         params["at"] = at
     if edge_query_params:
