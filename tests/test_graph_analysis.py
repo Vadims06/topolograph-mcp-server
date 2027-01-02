@@ -51,13 +51,21 @@ def test_an_analysis_tool_calls_its_public_path(server, stub_response, monkeypat
     assert sent == {"url": "http://topolograph.test/api" + url, **expected}
 
 
-def test_links_are_asked_for_by_their_admin_groups(server, stub_response, monkeypatch):
+@pytest.mark.parametrize("filters, expected", [
+    ({"admin_include_all": ["4", "5"]}, {"admin_include_all": "4,5"}),
+    ({"admin_include_any": ["4", "6"]}, {"admin_include_any": "4,6"}),
+    ({"admin_include_all": ["5"], "admin_exclude_any": ["4"]}, {"admin_include_all": "5", "admin_exclude_any": "4"}),
+    ({"srlg": 100}, {"srlg": 100}),
+    ({"srlg_exclude": [100, 200]}, {"srlg_exclude": "100,200"}),
+    ({"mt_id": 0}, {"mt_id": 0}),
+])
+def test_links_are_asked_for_by_groups_srlgs_and_topology(server, stub_response, monkeypatch, filters, expected):
     sent = {}
     monkeypatch.setattr(server.requests, "get", lambda url, **kwargs: sent.update(kwargs["params"]) or stub_response)
     monkeypatch.setattr(server, "get_auth_headers", lambda: {})
-    server.get_edges.fn("g1", admin_include_all=["4", "5"])
+    server.get_edges.fn("g1", **filters)
 
-    assert sent["admin_include_all"] == "4,5"
+    assert sent == {"page": 1, "per_page": 50, **expected}
 
 
 @pytest.mark.parametrize("kwargs, expected", [
